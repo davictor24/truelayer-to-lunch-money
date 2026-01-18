@@ -141,7 +141,7 @@ export class LunchMoneyService {
           assetID,
           asset.type_name === 'cash',
         );
-        await Promise.all(transformedTransactions.map(this.insertTransactions));
+        await Promise.all(transformedTransactions.map((t) => this.insertTransactions(t)));
         logger.info(`Successfully processed ${logSuffix}`);
       } else {
         logger.info(`No transactions to process for asset ${assetKey}`);
