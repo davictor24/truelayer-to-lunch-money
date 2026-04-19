@@ -75,7 +75,7 @@ export class LunchMoneyService {
 
   private cachedAssetKeys = new Map<LunchMoneyAssetID, LunchMoneyAssetKey>();
 
-  private cachedPendingCategoryID: LunchMoneyCategoryID;
+  private cachedPendingCategoryID!: LunchMoneyCategoryID;
 
   constructor() {
     const kafka = new Kafka({
@@ -147,7 +147,7 @@ export class LunchMoneyService {
         logger.info(`No transactions to process for asset ${assetKey}`);
       }
     } catch (err) {
-      logger.error(err.stack);
+      logger.error(err instanceof Error ? err.stack : String(err));
       // Rethrow error, so the message doesn't get committed
       throw err;
     }
@@ -284,7 +284,7 @@ export class LunchMoneyService {
     const getCategoriesRequestHeaders = {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
     };
-    const getCategoriesResponse = await fetch(`${config.lunchMoney.apiOrigin}/v1/categories`, {
+    const getCategoriesResponse = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/categories`, {
       method: 'GET',
       headers: getCategoriesRequestHeaders,
     });
@@ -310,7 +310,7 @@ export class LunchMoneyService {
       exclude_from_budget: true,
       exclude_from_totals: true,
     };
-    const createCategoriesResponse = await fetch(`${config.lunchMoney.apiOrigin}/v1/categories`, {
+    const createCategoriesResponse = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/categories`, {
       method: 'POST',
       headers: createCategoriesRequestHeaders,
       body: JSON.stringify(createCategoriesRequestBody),
@@ -326,7 +326,7 @@ export class LunchMoneyService {
     const requestHeaders = {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
     };
-    const response = await fetch(`${config.lunchMoney.apiOrigin}/v1/assets`, {
+    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/assets`, {
       method: 'GET',
       headers: requestHeaders,
     });
@@ -350,7 +350,7 @@ export class LunchMoneyService {
       ...asset,
       balance: asset.balance ?? '0',
     };
-    const response = await fetch(`${config.lunchMoney.apiOrigin}/v1/assets`, {
+    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/assets`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(requestBody),
@@ -368,7 +368,7 @@ export class LunchMoneyService {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
       'Content-Type': 'application/json',
     };
-    const response = await fetch(`${config.lunchMoney.apiOrigin}/v1/assets/${assetID}`, {
+    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/assets/${assetID}`, {
       method: 'PUT',
       headers: requestHeaders,
       body: JSON.stringify({ balance }),
@@ -388,13 +388,14 @@ export class LunchMoneyService {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
       'Content-Type': 'application/json',
     };
-    const response = await fetch(`${config.lunchMoney.apiOrigin}/v1/transactions`, {
+    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/transactions`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(transactions),
     });
-    if (response.status > 299) {
-      await this.throwFetchError(response, 'inserting transactions');
+    const body = await response.json();
+    if (response.status > 299 || body.error) {
+      throw new Error(`An error occurred when inserting transactions\n${JSON.stringify(body)}`);
     }
   }
 
@@ -437,6 +438,24 @@ export class LunchMoneyService {
 
   private getAssetKey(assetID: LunchMoneyAssetID): LunchMoneyAssetKey | undefined {
     return this.cachedAssetKeys.get(assetID);
+  }
+
+  private async fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      // eslint-disable-next-line no-await-in-loop
+      const response = await fetch(url, options);
+      if (response.status !== 429) {
+        return response;
+      }
+      const resetHeader = response.headers.get('X-Ratelimit-Reset');
+      const waitMs = resetHeader
+        ? Math.max(0, parseInt(resetHeader, 10) * 1000 - Date.now()) + 100
+        : 60000;
+      logger.warn(`Rate limited by Lunch Money API, retrying in ${waitMs}ms`);
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => { setTimeout(resolve, waitMs); });
+    }
   }
 
   private async throwFetchError(response: Response, what: string): Promise<never> {

@@ -1,5 +1,7 @@
 import * as React from 'react';
-import { useRef, useState, useEffect } from 'react';
+import {
+  useRef, useState, useEffect, useCallback,
+} from 'react';
 import {
   ChakraProvider,
   Box,
@@ -36,7 +38,7 @@ export default function App() {
     onOpen();
   };
 
-  const getConnections = (showToast = false) => {
+  const getConnections = useCallback((showToast = false) => {
     const promise = async () => {
       setConnections(await truelayerService.getConnections());
     };
@@ -50,7 +52,7 @@ export default function App() {
     } else {
       promise();
     }
-  };
+  }, [toast]);
 
   const connect = (name: string) => {
     onClose();
@@ -93,7 +95,7 @@ export default function App() {
 
   useEffect(() => {
     getConnections(true);
-  }, []);
+  }, [getConnections]);
 
   return (
     <ChakraProvider theme={theme}>
