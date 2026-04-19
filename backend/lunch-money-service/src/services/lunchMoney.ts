@@ -258,7 +258,7 @@ export class LunchMoneyService {
       // dayjs uses the local timezone by default when formatting,
       // so we always send the correct date
       // (assuming this server is running in the account owner's timezone).
-      date: dayjs(transaction.timestamp).format(),
+      date: dayjs(transaction.timestamp).format('YYYY-MM-DD'),
       amount: transaction.amount,
       category_id: categoryID,
       payee,
