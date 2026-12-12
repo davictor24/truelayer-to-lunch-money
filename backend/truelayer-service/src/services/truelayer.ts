@@ -9,6 +9,12 @@ import { Account } from '../schemas/account';
 import { Card } from '../schemas/card';
 import { encrypt, decrypt } from '../utils/encryption';
 
+const MAX_RETRIES = 8;
+const BASE_DELAY_MS = 1000;
+const MAX_DELAY_MS = 60000;
+
+const snippet = (body: string): string => body.replace(/\s+/g, ' ').trim().slice(0, 200);
+
 export interface DecodedState {
   name: string,
   url: string
@@ -309,7 +315,7 @@ export class TruelayerService {
       grant_type: 'authorization_code',
       redirect_uri: config.truelayer.redirectURI,
     };
-    const response = await fetch(`${config.truelayer.authOrigin}/connect/token`, {
+    const response = await this.fetchWithRetry(`${config.truelayer.authOrigin}/connect/token`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(requestBody),
@@ -317,7 +323,7 @@ export class TruelayerService {
     await this.throwFetchErrorOrLog(response, 'tokens');
 
     const now = Date.now();
-    const tokens = await response.json();
+    const tokens = await this.parseJson(response, 'tokens');
     const accessToken: Token = {
       token: tokens.access_token,
       expires_in: new Date(now + (tokens.expires_in * 1000)),
@@ -337,12 +343,12 @@ export class TruelayerService {
       Accept: 'application/json',
       Authorization: `Bearer ${accessToken}`,
     };
-    const response = await fetch(`${config.truelayer.apiOrigin}/data/v1/me`, {
+    const response = await this.fetchWithRetry(`${config.truelayer.apiOrigin}/data/v1/me`, {
       method: 'GET',
       headers: requestHeaders,
     });
     await this.throwFetchErrorOrLog(response, 'connection metadata');
-    const metadata = (await response.json()).results[0];
+    const metadata = (await this.parseJson(response, 'connection metadata')).results[0];
     return metadata;
   }
 
@@ -351,12 +357,12 @@ export class TruelayerService {
       Accept: 'application/json',
       Authorization: `Bearer ${accessToken}`,
     };
-    const response = await fetch(`${config.truelayer.apiOrigin}/data/v1/info`, {
+    const response = await this.fetchWithRetry(`${config.truelayer.apiOrigin}/data/v1/info`, {
       method: 'GET',
       headers: requestHeaders,
     });
     await this.throwFetchErrorOrLog(response, 'user info');
-    const info = (await response.json()).results[0];
+    const info = (await this.parseJson(response, 'user info')).results[0];
     return info.full_name;
   }
 
@@ -368,15 +374,16 @@ export class TruelayerService {
       Accept: 'application/json',
       Authorization: `Bearer ${accessToken}`,
     };
-    const response = await fetch(`${config.truelayer.apiOrigin}/data/v1/${sourceType}s`, {
+    const response = await this.fetchWithRetry(`${config.truelayer.apiOrigin}/data/v1/${sourceType}s`, {
       method: 'GET',
       headers: requestHeaders,
     });
     if (response.status === 501) {
       return [];
     }
-    await this.throwFetchErrorOrLog(response, `${sourceType}s`);
-    const sources: Account[] | Card[] = (await response.json()).results;
+    const what = `${sourceType}s`;
+    await this.throwFetchErrorOrLog(response, what);
+    const sources: Account[] | Card[] = (await this.parseJson(response, what)).results;
     return sources;
   }
 
@@ -394,15 +401,16 @@ export class TruelayerService {
     const query = new URLSearchParams({
       t: new Date().toISOString(),
     });
-    const response = await fetch(
+    const response = await this.fetchWithRetry(
       `${config.truelayer.apiOrigin}/data/v1/${sourceType}s/${accountID}/balance?${query.toString()}`,
       {
         method: 'GET',
         headers: requestHeaders,
       },
     );
-    await this.throwFetchErrorOrLog(response, `balance for ${sourceType} with ID ${accountID}`);
-    const balance = (await response.json()).results[0];
+    const what = `balance for ${sourceType} with ID ${accountID}`;
+    await this.throwFetchErrorOrLog(response, what);
+    const balance = (await this.parseJson(response, what)).results[0];
     let { current } = balance;
 
     // Only noticed this issue with Monzo Flex since it uses a different sign convention.
@@ -538,7 +546,7 @@ export class TruelayerService {
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
     };
-    const response = await fetch(`${config.truelayer.authOrigin}/connect/token`, {
+    const response = await this.fetchWithRetry(`${config.truelayer.authOrigin}/connect/token`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(requestBody),
@@ -546,7 +554,7 @@ export class TruelayerService {
     await this.throwFetchErrorOrLog(response, 'access token');
 
     const now = Date.now();
-    const tokens = await response.json();
+    const tokens = await this.parseJson(response, 'access token');
     return {
       token: tokens.access_token,
       expires_in: new Date(now + (tokens.expires_in * 1000)),
@@ -597,15 +605,17 @@ export class TruelayerService {
     requestHeaders: { Accept: string, Authorization: string },
   ): Promise<Transaction[]> {
     const key = this.getKeyForSource(source);
-    const response = await fetch(
+    const response = await this.fetchWithRetry(
       `${config.truelayer.apiOrigin}/data/v1/${source.type}s/${source.account_id}/transactions/pending?${query.toString()}`,
       {
         method: 'GET',
         headers: requestHeaders,
       },
     );
-    await this.throwFetchErrorOrLog(response, `pending transactions for ${key}`);
-    const transactions: Omit<Transaction, 'status'>[] = (await response.json()).results ?? [];
+    const what = `pending transactions for ${key}`;
+    await this.throwFetchErrorOrLog(response, what);
+    const { results } = await this.parseJson(response, what);
+    const transactions: Omit<Transaction, 'status'>[] = results ?? [];
     const count = transactions.length;
     logger.info(`Fetched ${count} pending transaction${count === 1 ? '' : 's'} for ${key}`);
     return transactions.map((transaction) => ({
@@ -620,15 +630,17 @@ export class TruelayerService {
     requestHeaders: { Accept: string, Authorization: string },
   ): Promise<Transaction[]> {
     const key = this.getKeyForSource(source);
-    const response = await fetch(
+    const response = await this.fetchWithRetry(
       `${config.truelayer.apiOrigin}/data/v1/${source.type}s/${source.account_id}/transactions?${query.toString()}`,
       {
         method: 'GET',
         headers: requestHeaders,
       },
     );
-    await this.throwFetchErrorOrLog(response, `cleared transactions for ${key}`);
-    const transactions: Omit<Transaction, 'status'>[] = (await response.json()).results ?? [];
+    const what = `cleared transactions for ${key}`;
+    await this.throwFetchErrorOrLog(response, what);
+    const { results } = await this.parseJson(response, what);
+    const transactions: Omit<Transaction, 'status'>[] = results ?? [];
     const count = transactions.length;
     logger.info(`Fetched ${count} cleared transaction${count === 1 ? '' : 's'} for ${key}`);
     return transactions.map((transaction) => ({
@@ -657,11 +669,53 @@ export class TruelayerService {
     logger.info(`Sent ${count} transaction${count === 1 ? '' : 's'} for ${key}`);
   }
 
+  // Retry rate limits and 5xx (incl. HTML error pages) with backoff. 501 is TrueLayer's
+  // "not supported for this provider" and is handled by callers, so it's left through.
+  private async fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
+    const label = new URL(url).pathname;
+    /* eslint-disable no-await-in-loop, no-continue */
+    for (let attempt = 1; ; attempt += 1) {
+      let response: Response;
+      try {
+        response = await fetch(url, options);
+      } catch (err) {
+        await this.backoff(attempt, label, `network error: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
+      if (response.status === 429 || (response.status >= 500 && response.status !== 501)) {
+        await this.backoff(attempt, label, `status ${response.status}`);
+        continue;
+      }
+      return response;
+    }
+    /* eslint-enable no-await-in-loop, no-continue */
+  }
+
+  private async backoff(attempt: number, what: string, reason: string): Promise<void> {
+    if (attempt >= MAX_RETRIES) {
+      throw new Error(`Gave up ${what} after ${attempt} attempts: ${reason}`);
+    }
+    const waitMs = Math.min(BASE_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS);
+    logger.warn(`Transient failure ${what} (attempt ${attempt}/${MAX_RETRIES}): ${reason}. Retrying in ${waitMs}ms`);
+    await new Promise((resolve) => { setTimeout(resolve, waitMs); });
+  }
+
   private async throwFetchErrorOrLog(response: Response, what: string): Promise<void> {
     if (response.status !== 200) {
       throw new Error(`An error occurred when fetching ${what}\n${await response.text()}`);
     }
     logger.info(`Got status ${response.status} fetching ${what}`);
+  }
+
+  // Guard against HTML/non-JSON bodies (e.g. proxy error pages) so we never blindly
+  // JSON.parse them into a cryptic SyntaxError.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async parseJson(response: Response, what: string): Promise<any> {
+    const body = await response.text();
+    if (!(response.headers.get('content-type') ?? '').includes('application/json')) {
+      throw new Error(`Expected JSON for ${what} but got: ${snippet(body)}`);
+    }
+    return body ? JSON.parse(body) : {};
   }
 
   private getKeyForSource(source: TransactionSource): string {
