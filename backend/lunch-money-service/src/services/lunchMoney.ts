@@ -77,6 +77,8 @@ export class LunchMoneyService {
 
   private cachedPendingCategoryID!: LunchMoneyCategoryID;
 
+  private consumerConnected = false;
+
   constructor() {
     const kafka = new Kafka({
       clientId: 'lunch-money-service-1',
@@ -84,6 +86,21 @@ export class LunchMoneyService {
     });
     // Must outlast Lunch Money rate-limit waits (up to a minute each) within one message
     this.consumer = kafka.consumer({ groupId: 'lunch-money-service', sessionTimeout: 300000 });
+
+    this.consumer.on(this.consumer.events.GROUP_JOIN, () => { this.consumerConnected = true; });
+    this.consumer.on(this.consumer.events.DISCONNECT, () => { this.consumerConnected = false; });
+    this.consumer.on(this.consumer.events.STOP, () => { this.consumerConnected = false; });
+    this.consumer.on(this.consumer.events.CRASH, ({ payload }) => {
+      this.consumerConnected = false;
+      // A non-retriable crash stops the consumer but not the process; exit so k8s restarts us.
+      if (!payload.restart) {
+        process.exit(1);
+      }
+    });
+  }
+
+  isHealthy(): boolean {
+    return this.consumerConnected;
   }
 
   async start(): Promise<void> {
@@ -91,7 +108,7 @@ export class LunchMoneyService {
       this.cachePendingCategoryID(),
       this.cacheAssets(),
     ]);
-    this.startConsumer();
+    await this.startConsumer();
   }
 
   private async startConsumer(): Promise<void> {
