@@ -1,5 +1,5 @@
 # Use Node base image
-FROM node:21-alpine as build
+FROM --platform=$BUILDPLATFORM node:21-alpine as build
 
 # Set environment variables from arguments
 ARG REACT_APP_TRUELAYER_SERVICE_ORIGIN
