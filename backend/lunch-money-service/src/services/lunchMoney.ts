@@ -3,6 +3,12 @@ import dayjs from 'dayjs';
 import config from '../config';
 import logger from '../utils/logger';
 
+const MAX_RETRIES = 8;
+const BASE_DELAY_MS = 1000;
+const MAX_DELAY_MS = 60000;
+
+const snippet = (body: string): string => body.replace(/\s+/g, ' ').trim().slice(0, 200);
+
 type LunchMoneyAssetKey = string;
 type LunchMoneyAssetID = number;
 type LunchMoneyCategoryID = number;
@@ -302,15 +308,11 @@ export class LunchMoneyService {
     const getCategoriesRequestHeaders = {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
     };
-    const getCategoriesResponse = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/categories`, {
+    const { categories } = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/categories`, {
       method: 'GET',
       headers: getCategoriesRequestHeaders,
-    });
-    if (getCategoriesResponse.status !== 200) {
-      await this.throwFetchError(getCategoriesResponse, 'fetching categories');
-    }
-    logger.info(`Got status ${getCategoriesResponse.status} fetching categories`);
-    const { categories } = await getCategoriesResponse.json();
+    }, 'fetching categories');
+    logger.info('Fetched categories');
     for (let i = 0; i < categories.length; i += 1) {
       if (categories[i].name === LunchMoneyService.PENDING_CATEGORY_NAME) {
         logger.info('Successfully fetched pending category');
@@ -328,31 +330,23 @@ export class LunchMoneyService {
       exclude_from_budget: true,
       exclude_from_totals: true,
     };
-    const createCategoriesResponse = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/categories`, {
+    const created = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/categories`, {
       method: 'POST',
       headers: createCategoriesRequestHeaders,
       body: JSON.stringify(createCategoriesRequestBody),
-    });
-    if (createCategoriesResponse.status !== 200) {
-      await this.throwFetchError(createCategoriesResponse, 'creating pending category');
-    }
-    logger.info(`Got status ${createCategoriesResponse.status} creating pending category`);
-    return (await createCategoriesResponse.json()).category_id;
+    }, 'creating pending category');
+    logger.info('Created pending category');
+    return created.category_id;
   }
 
   private async getAssets(): Promise<(LunchMoneyAsset & { id: LunchMoneyAssetID })[]> {
     const requestHeaders = {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
     };
-    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/assets`, {
+    const { assets } = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/assets`, {
       method: 'GET',
       headers: requestHeaders,
-    });
-    if (response.status !== 200) {
-      await this.throwFetchError(response, 'fetching assets');
-    }
-    logger.info(`Got status ${response.status} fetching assets`);
-    const { assets } = await response.json();
+    }, 'fetching assets');
     const count = assets.length;
     logger.info(`Fetched ${count} asset${count === 1 ? '' : 's'}`);
     return assets;
@@ -368,16 +362,13 @@ export class LunchMoneyService {
       ...asset,
       balance: asset.balance ?? '0',
     };
-    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/assets`, {
+    const created = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/assets`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(requestBody),
-    });
-    if (response.status !== 200) {
-      await this.throwFetchError(response, `creating asset ${assetKey}`);
-    }
-    logger.info(`Got status ${response.status} creating asset ${assetKey}`);
-    return (await response.json()).id;
+    }, `creating asset ${assetKey}`);
+    logger.info(`Created asset ${assetKey}`);
+    return created.id;
   }
 
   private async updateAssetBalance(assetID: LunchMoneyAssetID, balance: string): Promise<void> {
@@ -386,15 +377,12 @@ export class LunchMoneyService {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
       'Content-Type': 'application/json',
     };
-    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/assets/${assetID}`, {
+    await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/assets/${assetID}`, {
       method: 'PUT',
       headers: requestHeaders,
       body: JSON.stringify({ balance }),
-    });
-    if (response.status > 299) {
-      await this.throwFetchError(response, `updating balance for asset ${assetKey}`);
-    }
-    logger.info(`Got status ${response.status} updating balance for asset ${assetKey}`);
+    }, `updating balance for asset ${assetKey}`);
+    logger.info(`Updated balance for asset ${assetKey}`);
   }
 
   private async insertTransactions(transactions: LunchMoneyTransactions): Promise<void> {
@@ -406,13 +394,13 @@ export class LunchMoneyService {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
       'Content-Type': 'application/json',
     };
-    const response = await this.fetchWithRetry(`${config.lunchMoney.apiOrigin}/v1/transactions`, {
+    const body = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/transactions`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(transactions),
-    });
-    const body = await response.json();
-    if (response.status > 299 || body.error) {
+    }, 'inserting transactions');
+    // Lunch Money can return 200 with an { error } field for a rejected transaction.
+    if (body && body.error) {
       throw new Error(`An error occurred when inserting transactions\n${JSON.stringify(body)}`);
     }
   }
@@ -458,26 +446,66 @@ export class LunchMoneyService {
     return this.cachedAssetKeys.get(assetID);
   }
 
-  private async fetchWithRetry(url: string, options: RequestInit): Promise<Response> {
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-      // eslint-disable-next-line no-await-in-loop
-      const response = await fetch(url, options);
-      if (response.status !== 429) {
-        return response;
+  // Retry transient failures (429, 5xx/HTML error pages, network) with backoff so an
+  // HTML body never reaches JSON.parse. Throws on 4xx or once retries run out.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async fetchJson(url: string, options: RequestInit, what: string): Promise<any> {
+    /* eslint-disable no-await-in-loop, no-continue */
+    for (let attempt = 1; ; attempt += 1) {
+      let response: Response;
+      try {
+        response = await fetch(url, options);
+      } catch (err) {
+        await this.backoff(attempt, what, `network error: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
       }
-      const resetHeader = response.headers.get('X-Ratelimit-Reset');
-      const waitMs = resetHeader
-        ? Math.max(0, parseInt(resetHeader, 10) * 1000 - Date.now()) + 100
-        : 60000;
-      logger.warn(`Rate limited by Lunch Money API, retrying in ${waitMs}ms`);
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => { setTimeout(resolve, waitMs); });
+
+      if (response.status === 429) {
+        const reset = response.headers.get('X-Ratelimit-Reset');
+        const resetMs = reset
+          ? Math.max(0, parseInt(reset, 10) * 1000 - Date.now()) + 100
+          : undefined;
+        await this.backoff(attempt, what, 'rate limited', resetMs);
+        continue;
+      }
+
+      const body = await response.text();
+
+      // 5xx incl. Heroku/Cloudflare HTML error pages — transient.
+      if (response.status >= 500) {
+        await this.backoff(attempt, what, `upstream ${response.status}: ${snippet(body)}`);
+        continue;
+      }
+      if (response.status > 299) {
+        throw new Error(`Error ${what}: ${response.status} ${snippet(body)}`);
+      }
+
+      // 2xx but not JSON (e.g. a proxied HTML page) — transient.
+      if (!(response.headers.get('content-type') ?? '').includes('application/json')) {
+        await this.backoff(attempt, what, `non-JSON response: ${snippet(body)}`);
+        continue;
+      }
+      try {
+        return body ? JSON.parse(body) : undefined;
+      } catch {
+        await this.backoff(attempt, what, `unparseable JSON: ${snippet(body)}`);
+      }
     }
+    /* eslint-enable no-await-in-loop, no-continue */
   }
 
-  private async throwFetchError(response: Response, what: string): Promise<never> {
-    throw new Error(`An error occurred when ${what}\n${await response.text()}`);
+  private async backoff(
+    attempt: number,
+    what: string,
+    reason: string,
+    overrideMs?: number,
+  ): Promise<void> {
+    if (attempt >= MAX_RETRIES) {
+      throw new Error(`Gave up ${what} after ${attempt} attempts: ${reason}`);
+    }
+    const waitMs = overrideMs ?? Math.min(BASE_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS);
+    logger.warn(`Transient failure ${what} (attempt ${attempt}/${MAX_RETRIES}): ${reason}. Retrying in ${waitMs}ms`);
+    await new Promise((resolve) => { setTimeout(resolve, waitMs); });
   }
 }
 
