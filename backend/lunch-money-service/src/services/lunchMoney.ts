@@ -82,7 +82,8 @@ export class LunchMoneyService {
       clientId: 'lunch-money-service-1',
       brokers: config.kafka.brokers,
     });
-    this.consumer = kafka.consumer({ groupId: 'lunch-money-service' });
+    // Must outlast Lunch Money rate-limit waits (up to a minute each) within one message
+    this.consumer = kafka.consumer({ groupId: 'lunch-money-service', sessionTimeout: 300000 });
   }
 
   async start(): Promise<void> {
