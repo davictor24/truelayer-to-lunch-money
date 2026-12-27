@@ -409,6 +409,56 @@ describe('getAccessTokenForConnection', () => {
     assert.deepEqual(filter, { connection_name: 'test-connection' });
     assert.equal(await decrypt(change.access_token.token), 'refreshed-access-token');
     assert.equal(change.access_token.expires_in.getTime(), token.expires_in.getTime());
+    // No new refresh token came back, so the saved one is left alone
+    assert.ok(!('refresh_token' in change));
+  });
+
+  test('saves a new refresh token from the refresh, encrypted, keeping its expiry', async () => {
+    const { internal, update } = setup();
+    mockFetch(() => json({
+      access_token: 'refreshed-access-token',
+      refresh_token: 'rotated-refresh-token',
+      expires_in: 3600,
+    }));
+    const connection = await fakeConnection({
+      access_token: { token: await encrypt('old'), expires_in: new Date(Date.now() - MINUTE) },
+    });
+
+    const token = await internal.getAccessTokenForConnection(connection);
+
+    assert.equal(token.token, 'refreshed-access-token');
+    assert.equal(update.mock.callCount(), 1);
+    const [filter, change] = update.mock.calls[0].arguments as unknown as
+      [object, { access_token: Token, refresh_token: Token }];
+    assert.deepEqual(filter, { connection_name: 'test-connection' });
+    assert.equal(await decrypt(change.access_token.token), 'refreshed-access-token');
+    assert.notEqual(change.refresh_token.token, 'rotated-refresh-token');
+    assert.equal(await decrypt(change.refresh_token.token), 'rotated-refresh-token');
+    assert.equal(
+      change.refresh_token.expires_in.getTime(),
+      connection.refresh_token.expires_in.getTime(),
+    );
+  });
+
+  test('uses the refresh token expiry from the refresh when it gives one', async () => {
+    const { internal, update } = setup();
+    mockFetch(() => json({
+      access_token: 'refreshed-access-token',
+      refresh_token: 'rotated-refresh-token',
+      expires_in: 3600,
+      refresh_token_expires_in: 30 * 24 * 3600,
+    }));
+    const connection = await fakeConnection({
+      access_token: { token: await encrypt('old'), expires_in: new Date(Date.now() - MINUTE) },
+    });
+
+    const before = Date.now();
+    await internal.getAccessTokenForConnection(connection);
+    const after = Date.now();
+
+    const change = update.mock.calls[0].arguments[1] as unknown as { refresh_token: Token };
+    const expiry = change.refresh_token.expires_in.getTime();
+    assert.ok(expiry >= before + 30 * DAY && expiry <= after + 30 * DAY);
   });
 
   test('refreshes an access token that has already expired', async () => {

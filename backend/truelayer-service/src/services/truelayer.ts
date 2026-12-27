@@ -566,9 +566,12 @@ export class TruelayerService {
     }
     if (this.shouldUseToken(encryptedRefreshToken)) {
       const refreshToken = await decrypt(encryptedRefreshToken.token);
-      const newAccessToken = await this.refreshAccessToken(refreshToken);
-      await this.saveNewAccessToken(connectionName, newAccessToken);
-      return newAccessToken;
+      const newTokens = await this.refreshAccessToken(
+        refreshToken,
+        encryptedRefreshToken.expires_in,
+      );
+      await this.saveNewTokens(connectionName, newTokens);
+      return newTokens.access_token;
     }
     throw new Error(`Cannot get access token for ${connectionName}`);
   }
@@ -577,7 +580,12 @@ export class TruelayerService {
     return token.expires_in.getTime() - Date.now() >= 30 * 1000;
   }
 
-  private async refreshAccessToken(refreshToken: string): Promise<Token> {
+  // TrueLayer may send a new refresh token along with the access token. If so, the old one
+  // stops working, so the new one is returned to be saved.
+  private async refreshAccessToken(
+    refreshToken: string,
+    refreshTokenExpiry: Date,
+  ): Promise<{ access_token: Token, refresh_token?: Token }> {
     const requestHeaders = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
@@ -597,25 +605,43 @@ export class TruelayerService {
 
     const now = Date.now();
     const tokens = await this.parseJson(response, 'access token');
-    return {
+    const accessToken: Token = {
       token: tokens.access_token,
       expires_in: new Date(now + (tokens.expires_in * 1000)),
     };
+    if (typeof tokens.refresh_token !== 'string' || !tokens.refresh_token) {
+      return { access_token: accessToken };
+    }
+    return {
+      access_token: accessToken,
+      refresh_token: {
+        token: tokens.refresh_token,
+        expires_in: typeof tokens.refresh_token_expires_in === 'number'
+          ? new Date(now + (tokens.refresh_token_expires_in * 1000))
+          : refreshTokenExpiry,
+      },
+    };
   }
 
-  private async saveNewAccessToken(
+  private async saveNewTokens(
     connectionName: string,
-    newToken: Token,
+    newTokens: { access_token: Token, refresh_token?: Token },
   ): Promise<void> {
-    const token: Token = {
-      token: await encrypt(newToken.token),
-      expires_in: newToken.expires_in,
+    const change: { access_token: Token, refresh_token?: Token } = {
+      access_token: {
+        token: await encrypt(newTokens.access_token.token),
+        expires_in: newTokens.access_token.expires_in,
+      },
     };
-    await ConnectionModel.findOneAndUpdate(
-      { connection_name: connectionName },
-      { access_token: token },
-    ).exec();
-    logger.info(`Saved new access token for ${connectionName} into DB`);
+    if (newTokens.refresh_token) {
+      change.refresh_token = {
+        token: await encrypt(newTokens.refresh_token.token),
+        expires_in: newTokens.refresh_token.expires_in,
+      };
+    }
+    await ConnectionModel.findOneAndUpdate({ connection_name: connectionName }, change).exec();
+    const saved = newTokens.refresh_token ? 'access and refresh tokens' : 'access token';
+    logger.info(`Saved new ${saved} for ${connectionName} into DB`);
   }
 
   private async getTransactions(
