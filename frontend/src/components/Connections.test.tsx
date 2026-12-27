@@ -174,6 +174,42 @@ describe('connection details dialog', () => {
   });
 });
 
+describe('sync in progress', () => {
+  const syncButton = async (props: { syncing?: string[]; syncingAll?: boolean }) => {
+    const user = userEvent.setup();
+    render(
+      <Connections
+        connections={[makeConnection({ name: 'Fake One' }), makeConnection({ name: 'Fake Two' })]}
+        connect={jest.fn()}
+        disconnect={jest.fn()}
+        sync={jest.fn()}
+        {...props}
+      />,
+    );
+    const dialog = await openConnection(user, 'Fake One');
+    // While loading, the name starts with the spinner label
+    return within(dialog).getByRole('button', { name: /Sync$/ });
+  };
+
+  it('shows Sync as loading and disabled while that connection syncs', async () => {
+    const button = await syncButton({ syncing: ['Fake One'] });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('data-loading');
+  });
+
+  it('shows Sync as loading and disabled while all connections sync', async () => {
+    const button = await syncButton({ syncingAll: true });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('data-loading');
+  });
+
+  it('leaves Sync enabled while another connection syncs', async () => {
+    const button = await syncButton({ syncing: ['Fake Two'] });
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute('data-loading');
+  });
+});
+
 describe('disconnecting', () => {
   const name = "Tester’s 'Fake' Pot";
 

@@ -32,6 +32,8 @@ export default function App() {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [newConnectionName, setNewConnectionName] = useState<string>('');
   const [loadFailed, setLoadFailed] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncingNames, setSyncingNames] = useState<string[]>([]);
   const toast = useToast();
 
   const handleOpen = () => {
@@ -88,7 +90,10 @@ export default function App() {
   };
 
   const sync = (name: string) => {
+    setSyncingNames((names) => [...names, name]);
     const promise = truelayerService.sync(name);
+    const done = () => setSyncingNames((names) => names.filter((n) => n !== name));
+    promise.then(done, done);
     toast.promise(promise, {
       success: { title: 'Sync successful', description: 'Looks great', duration: 2000 },
       error: { title: 'Sync failed', description: 'Something went wrong' },
@@ -98,7 +103,10 @@ export default function App() {
   };
 
   const syncAll = () => {
+    setSyncingAll(true);
     const promise = truelayerService.syncAll();
+    const done = () => setSyncingAll(false);
+    promise.then(done, done);
     toast.promise(promise, {
       success: { title: 'Sync successful', description: 'Looks great', duration: 2000 },
       error: { title: 'Sync failed', description: 'Something went wrong' },
@@ -121,7 +129,14 @@ export default function App() {
             &nbsp;
             <IconButton aria-label="Add connection" size="lg" onClick={handleOpen} icon={<FaPlus />} />
             &nbsp;
-            <IconButton aria-label="Sync all connections" size="lg" onClick={syncAll} icon={<FaSync />} />
+            <IconButton
+              aria-label="Sync all connections"
+              size="lg"
+              onClick={syncAll}
+              icon={<FaSync />}
+              isLoading={syncingAll}
+              isDisabled={syncingAll || syncingNames.length > 0}
+            />
           </Text>
           {loadFailed && (
             <Box textAlign="center">
@@ -135,6 +150,8 @@ export default function App() {
               connect={connect}
               disconnect={disconnect}
               sync={sync}
+              syncing={syncingNames}
+              syncingAll={syncingAll}
             />
           )}
           {!loadFailed && connections.length === 0 && (

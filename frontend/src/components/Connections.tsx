@@ -38,6 +38,8 @@ interface ConnectionsProps {
   connect: (name: string) => void;
   disconnect: (name: string) => void;
   sync: (name: string) => void;
+  syncing?: string[];
+  syncingAll?: boolean;
 }
 
 export default function Connections(props: ConnectionsProps) {
@@ -46,6 +48,8 @@ export default function Connections(props: ConnectionsProps) {
     connect,
     disconnect,
     sync,
+    syncing = [],
+    syncingAll = false,
   } = props;
   const { isOpen, onOpen, onClose } = useDisclosure();
   const [openedConnection, setOpenedConnection] = useState<Connection | undefined>();
@@ -142,7 +146,12 @@ export default function Connections(props: ConnectionsProps) {
               </ModalBody>
               <ModalFooter>
                 <Stack direction="row">
-                  <Button onClick={() => handleSync(openedConnection.name)}>Sync</Button>
+                  <Button
+                    onClick={() => handleSync(openedConnection.name)}
+                    isLoading={syncingAll || syncing.includes(openedConnection.name)}
+                  >
+                    Sync
+                  </Button>
                   <Button onClick={() => handleConnect(openedConnection.name)}>Authenticate</Button>
                   <Button onClick={confirm.onOpen} colorScheme="red">Disconnect</Button>
                 </Stack>

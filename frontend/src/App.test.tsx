@@ -469,6 +469,73 @@ describe('refreshing after an action', () => {
   });
 });
 
+describe('sync in progress', () => {
+  const syncAllButton = () => screen.getByRole('button', { name: 'Sync all connections' });
+
+  const syncButtonFor = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    const dialog = await openDetails(user, name);
+    // While loading, the name starts with the spinner label
+    const button = within(dialog).getByRole('button', { name: /Sync$/ });
+    return { dialog, button };
+  };
+
+  const closeDetails = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) => {
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await dialogGone();
+  };
+
+  it.each([
+    ['succeeds', () => mockResponse(204)],
+    ['fails', () => mockResponse(500)],
+  ])('disables every sync while syncing all, until it %s', async (_label, finish) => {
+    const pending = deferred<Response>();
+    handlers['POST /connections/sync'] = () => pending.promise;
+    const { user } = await renderAppWithList();
+
+    await user.click(syncAllButton());
+
+    await waitFor(() => expect(syncAllButton()).toBeDisabled());
+    let { dialog, button } = await syncButtonFor(user, 'Fake Current Account');
+    expect(button).toBeDisabled();
+    await closeDetails(user, dialog);
+    expect(callsTo('POST', '/connections/sync')).toHaveLength(1);
+
+    pending.resolve(finish());
+
+    await waitFor(() => expect(syncAllButton()).toBeEnabled());
+    ({ dialog, button } = await syncButtonFor(user, 'Fake Current Account'));
+    expect(button).toBeEnabled();
+  });
+
+  it.each([
+    ['succeeds', () => mockResponse(204)],
+    ['fails', () => mockResponse(500)],
+  ])('disables that sync and sync all while syncing one, until it %s', async (_label, finish) => {
+    const pending = deferred<Response>();
+    handlers['POST /connections/sync/Fake%20Current%20Account'] = () => pending.promise;
+    const { user } = await renderAppWithList();
+
+    let { dialog, button } = await syncButtonFor(user, 'Fake Current Account');
+    await user.click(button);
+    await dialogGone();
+
+    expect(syncAllButton()).toBeDisabled();
+    ({ dialog, button } = await syncButtonFor(user, 'Fake Current Account'));
+    expect(button).toBeDisabled();
+    await closeDetails(user, dialog);
+    ({ dialog, button } = await syncButtonFor(user, 'Tester’s Pretend Pot'));
+    expect(button).toBeEnabled();
+    await closeDetails(user, dialog);
+    expect(callsTo('POST', '/connections/sync/Fake%20Current%20Account')).toHaveLength(1);
+
+    pending.resolve(finish());
+
+    await waitFor(() => expect(syncAllButton()).toBeEnabled());
+    ({ dialog, button } = await syncButtonFor(user, 'Fake Current Account'));
+    expect(button).toBeEnabled();
+  });
+});
+
 describe('syncing all connections', () => {
   it('syncs everything, shows progress, then refreshes the list', async () => {
     const list = fakeConnections();
