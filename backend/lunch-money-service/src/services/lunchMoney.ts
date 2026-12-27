@@ -2,6 +2,7 @@ import { Kafka, Consumer } from 'kafkajs';
 import dayjs from 'dayjs';
 import config from '../config';
 import logger from '../utils/logger';
+import UnprocessableMessageError from './unprocessableMessageError';
 
 const MAX_RETRIES = 8;
 const BASE_DELAY_MS = 1000;
@@ -122,9 +123,18 @@ export class LunchMoneyService {
     await this.consumer.connect();
     await this.consumer.subscribe({ topic: config.kafka.topics.transactions });
     await this.consumer.run({
-      eachMessage: async ({ message }) => {
+      eachMessage: async ({ partition, message }) => {
         if (message.value) {
-          const transactions = JSON.parse(message.value.toString());
+          let transactions: Transactions;
+          try {
+            transactions = JSON.parse(message.value.toString());
+          } catch (err) {
+            logger.error(
+              `Skipping message at partition ${partition} offset ${message.offset}, `
+              + `it is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            return;
+          }
           await this.processTransactions(transactions);
         }
       },
@@ -171,6 +181,13 @@ export class LunchMoneyService {
         logger.info(`No transactions to process for asset ${assetKey}`);
       }
     } catch (err) {
+      if (err instanceof UnprocessableMessageError) {
+        // Return without rethrowing, so the message gets committed and is not retried forever
+        const { source } = transactions;
+        const sourceKey = `${source.connection_name}|${source.name}|${source.type}|${source.sub_type}|${source.currency}`;
+        logger.error(`Skipping message for source ${sourceKey}, it can never be processed: ${err.message}`);
+        return;
+      }
       logger.error(err instanceof Error ? err.stack : String(err));
       // Rethrow error, so the message doesn't get committed
       throw err;
@@ -185,7 +202,7 @@ export class LunchMoneyService {
     } else if (sourceType === 'card') {
       typeName = 'credit';
     } else {
-      throw new Error('Invalid transaction source type');
+      throw new UnprocessableMessageError('Invalid transaction source type');
     }
 
     const sourceSubtype = source.sub_type.toLowerCase();
@@ -197,7 +214,7 @@ export class LunchMoneyService {
     } else if (sourceSubtype === 'credit') {
       subtypeName = 'credit card';
     } else {
-      throw new Error('Invalid transaction source subtype');
+      throw new UnprocessableMessageError('Invalid transaction source subtype');
     }
 
     return {

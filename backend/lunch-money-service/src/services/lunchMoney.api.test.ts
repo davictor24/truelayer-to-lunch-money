@@ -356,19 +356,41 @@ describe('processTransactions', () => {
     assert.equal(inserted()[0].transactions[0].external_id, undefined);
   });
 
-  describe('errors propagate so the message is not committed', () => {
+  describe('a source that can never be mapped is skipped, not retried', () => {
     let error: ReturnType<typeof mock.method>;
     beforeEach(() => {
       error = mock.method(logger, 'error', () => logger);
     });
 
     test('an invalid source type', async () => {
-      await assert.rejects(
-        service.processTransactions({ source: source({ type: 'LOAN' }), transactions: [txn()] }),
-        { message: 'Invalid transaction source type' },
-      );
+      await service.processTransactions({ source: source({ type: 'LOAN' }), transactions: [txn()] });
       assert.equal(api.calls.length, 0);
-      assert.match(String(error.mock.calls[0].arguments[0]), /Invalid transaction source type/);
+      assert.deepEqual(error.mock.calls.map((c) => c.arguments[0]), [
+        'Skipping message for source Test Bank|Everyday Account|LOAN|TRANSACTION|GBP, '
+        + 'it can never be processed: Invalid transaction source type',
+      ]);
+    });
+
+    ['CHARGE', 'PREPAID'].forEach((subType) => {
+      test(`an invalid source subtype ${subType}`, async () => {
+        service.cacheAsset(DEFAULT_KEY, 7);
+        await service.processTransactions({
+          source: source({ type: 'CARD', sub_type: subType, balance: 1 }),
+          transactions: [txn()],
+        });
+        assert.equal(api.calls.length, 0);
+        assert.deepEqual(error.mock.calls.map((c) => c.arguments[0]), [
+          `Skipping message for source Test Bank|Everyday Account|CARD|${subType}|GBP, `
+          + 'it can never be processed: Invalid transaction source subtype',
+        ]);
+      });
+    });
+  });
+
+  describe('errors propagate so the message is not committed', () => {
+    let error: ReturnType<typeof mock.method>;
+    beforeEach(() => {
+      error = mock.method(logger, 'error', () => logger);
     });
 
     test('a failed asset creation, without caching or inserting', async () => {

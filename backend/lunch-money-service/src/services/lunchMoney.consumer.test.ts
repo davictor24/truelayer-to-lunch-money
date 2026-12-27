@@ -3,6 +3,7 @@ import {
 } from 'node:test';
 import assert from 'node:assert/strict';
 import type { EachMessagePayload } from 'kafkajs';
+import logger from '../utils/logger';
 import {
   DEFAULT_KEY, FakeConsumer, FakeLunchMoney, TOPIC, createService, lmAsset, source, txn,
 } from './lunchMoney.fakes';
@@ -170,9 +171,46 @@ describe('eachMessage', () => {
     );
   });
 
-  test('invalid JSON rejects too', async () => {
+  test('invalid JSON is logged and skipped so the offset is committed', async () => {
     const { consumer } = await started();
-    await assert.rejects(deliver(consumer, payload(Buffer.from('{not json'))), SyntaxError);
+    const error = mock.method(logger, 'error', () => logger);
+    await deliver(consumer, payload(Buffer.from('{not json')));
     assert.equal(api.calls.length, 0);
+    assert.equal(error.mock.callCount(), 1);
+    assert.match(
+      String(error.mock.calls[0].arguments[0]),
+      /^Skipping message at partition 0 offset 0, it is not valid JSON: /,
+    );
+  });
+
+  ['CHARGE', 'PREPAID'].forEach((subType) => {
+    test(`a ${subType} card is logged and skipped so the offset is committed`, async () => {
+      const { consumer } = await started();
+      const error = mock.method(logger, 'error', () => logger);
+      const message = {
+        source: source({ type: 'CARD', sub_type: subType, balance: 5 }),
+        transactions: [txn()],
+      };
+      await deliver(consumer, payload(Buffer.from(JSON.stringify(message))));
+      assert.equal(api.calls.length, 0);
+      assert.equal(error.mock.callCount(), 1);
+      const logged = String(error.mock.calls[0].arguments[0]);
+      assert.match(logged, /^Skipping message for source Test Bank\|Everyday Account\|CARD\|/);
+      assert.match(logged, /Invalid transaction source subtype/);
+      assert.doesNotMatch(logged, /fake-token-for-tests/);
+    });
+  });
+
+  test('a network failure that runs out of retries still rejects', async () => {
+    const { consumer } = await started();
+    mock.method(logger, 'error', () => logger);
+    mock.method(logger, 'warn', () => logger);
+    mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed'); });
+    mock.method(globalThis, 'setTimeout', (fn: () => void) => { fn(); return 0; });
+    const message = { source: source({ balance: 1 }), transactions: [] };
+    await assert.rejects(
+      deliver(consumer, payload(Buffer.from(JSON.stringify(message)))),
+      /Gave up updating balance .* after 8 attempts: network error: fetch failed/,
+    );
   });
 });
