@@ -745,13 +745,35 @@ describe('queueTransactions', () => {
     });
     assert.equal(send.mock.callCount(), 0);
 
-    // last_synced moves on for each source
-    assert.equal(update.mock.callCount(), 2);
-    update.mock.calls.forEach((call) => {
-      const [filter, change] = call.arguments as unknown as [object, { last_synced: Date }];
-      assert.deepEqual(filter, { connection_name: 'test-connection' });
-      assert.ok(Date.now() - change.last_synced.getTime() < MINUTE);
-    });
+    // last_synced moves on once, to the time every source was synced up to
+    assert.equal(update.mock.callCount(), 1);
+    const [filter, change] = update.mock.calls[0].arguments as unknown as
+      [object, { last_synced: Date }];
+    assert.deepEqual(filter, { connection_name: 'test-connection' });
+    assert.ok(Date.now() - change.last_synced.getTime() < MINUTE);
+    urls.forEach((url) => assert.equal(url.searchParams.get('to'), change.last_synced.toISOString()));
+  });
+
+  test('last_synced stays put when any source fails, so it is tried again next time', async () => {
+    const { service, send, update } = setup();
+    const connection = await fakeConnection();
+    mock.method(ConnectionModel, 'find', () => query([connection]));
+    const bank = bankAPI({ cleared: { 'acc-1': [{ description: 'Pay', amount: 10 }] } });
+    mockFetch((url) => (url.pathname.startsWith('/data/v1/cards/')
+      ? json({ error: 'internal' }, 400)
+      : bank(url)));
+
+    await assert.rejects(service.queueTransactions(), /internal/);
+    // Let the account that is still going finish
+    for (let i = 0; i < 50 && send.mock.callCount() === 0; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await flush();
+    }
+    await flush();
+
+    // The account that worked was still sent, but the sync time did not move
+    assert.equal(send.mock.callCount(), 1);
+    assert.equal(update.mock.callCount(), 0);
   });
 
   test('sends new transactions with the current balance of their source', async () => {

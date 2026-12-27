@@ -251,6 +251,9 @@ export class TruelayerService {
     const logSuffix = `transactions for ${connection.connection_name} since ${since}`;
     logger.info(`Queueing ${logSuffix}`);
     try {
+      // Every source is synced up to the same time, and last_synced only moves on to it once
+      // they all have been, so a source that fails is tried again from the same point next time
+      const now = new Date();
       const accessToken = await this.getAccessTokenForConnection(connection);
       const sources = this.mergeTransactionSources(
         connection.connection_name,
@@ -260,13 +263,17 @@ export class TruelayerService {
       );
       await Promise.all(
         sources.map((source) => this.queueTransactionsForSource(
-          connection.connection_name,
           accessToken.token,
           source,
           since ?? connection.last_synced,
+          now,
           includeCurrentBalance ?? false,
         )),
       );
+      await ConnectionModel.findOneAndUpdate(
+        { connection_name: connection.connection_name },
+        { last_synced: now },
+      ).exec();
       logger.info(`Successfully queued ${logSuffix}`);
     } catch (err) {
       logger.error(
@@ -285,21 +292,20 @@ export class TruelayerService {
   }
 
   private async queueTransactionsForSource(
-    connectionName: string,
     accessToken: string,
     source: TransactionSource,
     since: Date,
+    until: Date,
     includeCurrentBalance: boolean,
   ): Promise<void> {
     const logSuffix = `transactions for ${this.getKeyForSource(source)} since ${since}`;
     logger.info(`Queueing ${logSuffix}`);
     try {
-      const now = new Date();
       const transactions = await this.getTransactions(
         accessToken,
         source,
         since,
-        now,
+        until,
       );
       const updatedSource = source;
       if (includeCurrentBalance || transactions.length > 0) {
@@ -307,10 +313,6 @@ export class TruelayerService {
         updatedSource.balance = balance;
       }
       await this.publishTransactions({ source: updatedSource, transactions });
-      await ConnectionModel.findOneAndUpdate(
-        { connection_name: connectionName },
-        { last_synced: now },
-      ).exec();
       logger.info(`Successfully queued ${logSuffix}`);
     } catch (err) {
       logger.error(
