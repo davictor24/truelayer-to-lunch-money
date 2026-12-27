@@ -280,6 +280,39 @@ describe('processTransactions', () => {
     });
   });
 
+  test('inserts one at a time, cleared first, each waiting for the one before', async () => {
+    service.cacheAsset(DEFAULT_KEY, 7);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    api.overrides.push((c) => {
+      if (c.path !== '/v1/transactions') {
+        return undefined;
+      }
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        setImmediate(() => {
+          inFlight -= 1;
+          resolve(jsonResponse({ ids: [1] }));
+        });
+      });
+    });
+    await service.processTransactions({
+      source: source(),
+      transactions: [
+        txn({ normalised_provider_transaction_id: 'p1', status: 'pending' }),
+        txn({ normalised_provider_transaction_id: 'c1' }),
+        txn({ normalised_provider_transaction_id: 'p2', status: 'pending' }),
+        txn({ normalised_provider_transaction_id: 'c2' }),
+      ],
+    });
+    assert.equal(maxInFlight, 1);
+    assert.deepEqual(
+      inserted().map((b) => b.transactions[0].external_id),
+      ['c1', 'c2', 'p1-pending', 'p2-pending'],
+    );
+  });
+
   test('known asset with a zero balance still updates it', async () => {
     service.cacheAsset(DEFAULT_KEY, 7);
     await service.processTransactions({ source: source({ balance: 0 }), transactions: [] });
@@ -414,7 +447,7 @@ describe('processTransactions', () => {
       assert.equal(inserted().length, 0);
     });
 
-    test('one rejected transaction fails the message, the others are still sent', async () => {
+    test('one rejected transaction fails the message and stops the rest', async () => {
       service.cacheAsset(DEFAULT_KEY, 7);
       api.overrides.push((c) => {
         const body = c.body as LMTxns | undefined;
@@ -426,13 +459,15 @@ describe('processTransactions', () => {
         service.processTransactions({
           source: source(),
           transactions: [
+            txn({ normalised_provider_transaction_id: 'good1' }),
             txn({ normalised_provider_transaction_id: 'bad' }),
-            txn({ normalised_provider_transaction_id: 'good' }),
+            txn({ normalised_provider_transaction_id: 'good2' }),
+            txn({ normalised_provider_transaction_id: 'good3', status: 'pending' }),
           ],
         }),
         /An error occurred when inserting transactions/,
       );
-      assert.deepEqual(inserted().map((b) => b.transactions[0].external_id), ['bad', 'good']);
+      assert.deepEqual(inserted().map((b) => b.transactions[0].external_id), ['good1', 'bad']);
     });
 
     test('a non-Error throw is logged as a string and rethrown', async () => {

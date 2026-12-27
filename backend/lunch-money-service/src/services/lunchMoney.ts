@@ -175,7 +175,11 @@ export class LunchMoneyService {
           assetID,
           asset.type_name === 'cash',
         );
-        await Promise.all(transformedTransactions.map((t) => this.insertTransactions(t)));
+        // One at a time, in order, stopping at the first failure
+        for (let i = 0; i < transformedTransactions.length; i += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await this.insertTransactions(transformedTransactions[i]);
+        }
         logger.info(`Successfully processed ${logSuffix}`);
       } else {
         logger.info(`No transactions to process for asset ${assetKey}`);
@@ -256,8 +260,8 @@ export class LunchMoneyService {
     // A problem with the Lunch Money API is that if skip_duplicates is set to false
     // and if any of the transactions has an external_id which already exists,
     // all other transactions in the array, even new ones which don't exist yet, are ignored.
-    // The only solution I can think of right now is to send each transaction independently
-    // (and hope we don't hit rate limits).
+    // The only solution I can think of right now is to send each transaction independently.
+    // They are sent one at a time, so a large batch doesn't hit rate limits all at once.
     const transformedTransactions: LunchMoneyTransactions[] = [];
     clearedTransactions.forEach((transaction) => transformedTransactions.push({
       transactions: [transaction],
