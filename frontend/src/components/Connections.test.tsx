@@ -121,7 +121,6 @@ describe('connection details dialog', () => {
   it.each([
     ['Sync', 'sync'],
     ['Authenticate', 'connect'],
-    ['Disconnect', 'disconnect'],
   ] as const)('%s calls %s with the connection name and closes the dialog', async (button, prop) => {
     const utils = setup([
       makeConnection({ name: 'Fake One' }),
@@ -172,5 +171,61 @@ describe('connection details dialog', () => {
     await user.click(overlayContainer);
 
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+describe('disconnecting', () => {
+  const name = "Tester’s 'Fake' Pot";
+
+  const askToDisconnect = async () => {
+    const utils = setup([makeConnection({ name: 'Fake One' }), makeConnection({ name })]);
+    const dialog = await openConnection(utils.user, name);
+    await utils.user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    const confirm = await screen.findByRole('alertdialog');
+    return { ...utils, dialog, confirm };
+  };
+
+  it('asks first, with Cancel focused', async () => {
+    const { confirm, disconnect } = await askToDisconnect();
+
+    expect(within(confirm).getByRole('banner')).toHaveTextContent(`Disconnect ${name}?`);
+    expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    expect(within(confirm).getByRole('button', { name: 'Disconnect' })).toBeInTheDocument();
+    expect(disconnect).not.toHaveBeenCalled();
+  });
+
+  it('disconnects on confirm and closes both dialogs', async () => {
+    const {
+      user, confirm, disconnect, sync, connect,
+    } = await askToDisconnect();
+
+    await user.click(within(confirm).getByRole('button', { name: 'Disconnect' }));
+
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(disconnect).toHaveBeenCalledWith(name);
+    expect(sync).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('does nothing on Cancel and goes back to the details', async () => {
+    const { user, confirm, disconnect } = await askToDisconnect();
+
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('dialog')).toHaveTextContent(name);
+    expect(disconnect).not.toHaveBeenCalled();
+  });
+
+  it('does nothing on Escape', async () => {
+    const { user, disconnect } = await askToDisconnect();
+
+    await user.keyboard('{Escape}');
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(disconnect).not.toHaveBeenCalled();
   });
 });

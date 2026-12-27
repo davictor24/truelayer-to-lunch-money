@@ -306,7 +306,31 @@ describe('adding a connection', () => {
 });
 
 describe('disconnecting', () => {
-  it('deletes the connection straight away (no confirmation) and refreshes the list', async () => {
+  const confirmDisconnect = async (
+    user: ReturnType<typeof userEvent.setup>,
+    dialog: HTMLElement,
+  ) => {
+    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: 'Disconnect' }));
+  };
+
+  it('does nothing until the disconnect is confirmed', async () => {
+    const { user } = await renderAppWithList();
+    const dialog = await openDetails(user, 'Fake Current Account');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm).toHaveTextContent('Disconnect Fake Current Account?');
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText('Disconnecting...')).not.toBeInTheDocument();
+  });
+
+  it('deletes the connection once confirmed and refreshes the list', async () => {
     const list = fakeConnections();
     handlers['DELETE /connections/Tester%E2%80%99s%20Pretend%20Pot'] = () => {
       list.splice(1, 1);
@@ -315,7 +339,7 @@ describe('disconnecting', () => {
     const { user } = await renderAppWithList(list);
     const dialog = await openDetails(user, 'Tester’s Pretend Pot');
 
-    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    await confirmDisconnect(user, dialog);
 
     expect(await screen.findByText('Disconnected successfully')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Tester’s Pretend Pot')).not.toBeInTheDocument());
@@ -334,7 +358,7 @@ describe('disconnecting', () => {
     const { user } = await renderAppWithList(list);
     const dialog = await openDetails(user, "Tester's Fake Saver");
 
-    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    await confirmDisconnect(user, dialog);
 
     expect(await screen.findByText('No connections')).toBeInTheDocument();
     expect(callsTo('DELETE', '/connections/Tester%27s%20Fake%20Saver')).toHaveLength(1);
@@ -349,7 +373,7 @@ describe('disconnecting', () => {
     const { user } = await renderAppWithList(list);
     const dialog = await openDetails(user, 'Only Fake Account');
 
-    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    await confirmDisconnect(user, dialog);
 
     expect(await screen.findByText('No connections')).toBeInTheDocument();
   });
@@ -361,7 +385,7 @@ describe('disconnecting', () => {
     const { user } = await renderAppWithList(list);
     const dialog = await openDetails(user, 'Fake Current Account');
 
-    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    await confirmDisconnect(user, dialog);
 
     expect(await screen.findByText('Disconnecting...')).toBeInTheDocument();
     list.splice(0, 1);
@@ -375,7 +399,7 @@ describe('disconnecting', () => {
     const { user } = await renderAppWithList();
     const dialog = await openDetails(user, 'Fake Current Account');
 
-    await user.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
+    await confirmDisconnect(user, dialog);
 
     expect(await screen.findByText("Failed to disconnect 'Fake Current Account'")).toBeInTheDocument();
     await dialogGone();

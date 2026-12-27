@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Fragment, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import {
   Container,
   Flex,
@@ -20,6 +20,11 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
+  AlertDialog,
+  AlertDialogOverlay,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogFooter,
 } from '@chakra-ui/react';
 import { FaRegClock } from 'react-icons/fa';
 import dayjs from 'dayjs';
@@ -44,6 +49,8 @@ export default function Connections(props: ConnectionsProps) {
   } = props;
   const { isOpen, onOpen, onClose } = useDisclosure();
   const [openedConnection, setOpenedConnection] = useState<Connection | undefined>();
+  const confirm = useDisclosure();
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   const handleOpen = (connectionIdx: number) => {
     setOpenedConnection(connections[connectionIdx]);
@@ -56,6 +63,7 @@ export default function Connections(props: ConnectionsProps) {
   };
 
   const handleDisconnect = (name: string) => {
+    confirm.onClose();
     onClose();
     disconnect(name);
   };
@@ -136,11 +144,36 @@ export default function Connections(props: ConnectionsProps) {
                 <Stack direction="row">
                   <Button onClick={() => handleSync(openedConnection.name)}>Sync</Button>
                   <Button onClick={() => handleConnect(openedConnection.name)}>Authenticate</Button>
-                  <Button onClick={() => handleDisconnect(openedConnection.name)} colorScheme="red">Disconnect</Button>
+                  <Button onClick={confirm.onOpen} colorScheme="red">Disconnect</Button>
                 </Stack>
               </ModalFooter>
             </ModalContent>
           </Modal>
+        )}
+      {openedConnection
+        && (
+          <AlertDialog
+            isOpen={confirm.isOpen}
+            leastDestructiveRef={cancelRef}
+            onClose={confirm.onClose}
+            isCentered
+          >
+            <AlertDialogOverlay>
+              <AlertDialogContent>
+                <AlertDialogHeader>{`Disconnect ${openedConnection.name}?`}</AlertDialogHeader>
+                <AlertDialogFooter>
+                  <Button ref={cancelRef} onClick={confirm.onClose}>Cancel</Button>
+                  <Button
+                    onClick={() => handleDisconnect(openedConnection.name)}
+                    colorScheme="red"
+                    ml={3}
+                  >
+                    Disconnect
+                  </Button>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialogOverlay>
+          </AlertDialog>
         )}
     </Container>
   );
