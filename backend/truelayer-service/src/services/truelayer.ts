@@ -8,6 +8,7 @@ import { Metadata, Provider } from '../schemas/metadata';
 import { Account } from '../schemas/account';
 import { Card } from '../schemas/card';
 import { encrypt, decrypt } from '../utils/encryption';
+import { keepLunchMoneyNames, lunchMoneyName } from './accountNames';
 
 const MAX_RETRIES = 8;
 const BASE_DELAY_MS = 1000;
@@ -136,17 +137,21 @@ export class TruelayerService {
     // 3. Get user full name
     const fullName = await this.getUserFullName(tokens.access_token.token);
 
-    // 4. Get accounts
-    const accounts = await this.getTransactionSources(
+    // 4. Get accounts and cards. If this is a reconnection, each keeps the name it was synced
+    // under before, even if the bank now calls it something else
+    const previous = await ConnectionModel.findOne({ connection_name: name }).exec();
+    const fetchedAccounts = await this.getTransactionSources(
       'account',
       tokens.access_token.token,
     ) as Account[];
+    const accounts = this.keepNames(name, previous?.accounts ?? [], fetchedAccounts);
 
     // 5. Get cards
-    const cards = await this.getTransactionSources(
+    const fetchedCards = await this.getTransactionSources(
       'card',
       tokens.access_token.token,
     ) as Card[];
+    const cards = this.keepNames(name, previous?.cards ?? [], fetchedCards);
 
     // 6. Save all the information into the database
     const connection = await this.saveConnection(
@@ -432,7 +437,7 @@ export class TruelayerService {
     accounts.forEach((account) => {
       sources.push({
         account_id: account.account_id,
-        name: account.display_name,
+        name: lunchMoneyName(account),
         connection_name: name,
         type: 'account',
         sub_type: account.account_type,
@@ -443,7 +448,7 @@ export class TruelayerService {
     cards.forEach((card) => {
       sources.push({
         account_id: card.account_id,
-        name: card.display_name,
+        name: lunchMoneyName(card),
         connection_name: name,
         type: 'card',
         sub_type: card.card_type,
@@ -488,17 +493,40 @@ export class TruelayerService {
     connection: Connection,
   ): Promise<void> {
     const accessToken = await this.getAccessTokenForConnection(connection);
-    const accounts = await this.getTransactionSources(
+    const name = connection.connection_name;
+    const accounts = this.keepNames(name, connection.accounts, await this.getTransactionSources(
       'account',
       accessToken.token,
-    ) as Account[];
-    const cards = await this.getTransactionSources(
+    ) as Account[]);
+    const cards = this.keepNames(name, connection.cards, await this.getTransactionSources(
       'card',
       accessToken.token,
-    ) as Card[];
+    ) as Card[]);
     const filter = { connection_name: connection.connection_name };
     await ConnectionModel.findOneAndUpdate(filter, { accounts, cards }).exec();
     logger.info(`Updated transaction sources for connection ${connection.connection_name}`);
+  }
+
+  private keepNames<T extends Account | Card>(
+    connectionName: string,
+    previous: T[],
+    current: T[],
+  ): T[] {
+    // Saved accounts come from Mongo as documents; compare their plain values
+    const saved = previous.map((source) => {
+      const doc = source as T & { toObject?: () => T };
+      return doc.toObject ? doc.toObject() : source;
+    });
+    const kept = keepLunchMoneyNames(saved, current);
+    kept.forEach((source) => {
+      if (source.lunch_money_name !== source.display_name) {
+        logger.info(
+          `${connectionName}: the bank now calls ${source.lunch_money_name} "${source.display_name}", `
+          + 'still syncing it under its old name',
+        );
+      }
+    });
+    return kept;
   }
 
   private async getAccessTokenForConnection(
