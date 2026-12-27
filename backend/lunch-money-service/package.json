@@ -10,7 +10,7 @@
     "start": "npm run build && npm run start:prod",
     "start:prod": "node --enable-source-maps .",
     "start:dev": "ts-node-dev --respawn src/index.ts",
-    "test": "true"
+    "test": "rm -rf dist && tsc && node --test dist/*.test.js dist/services/*.test.js"
   },
   "dependencies": {
     "dayjs": "^1.11.10",
