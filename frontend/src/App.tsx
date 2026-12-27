@@ -96,7 +96,7 @@ export default function App() {
     promise.then(done, done);
     toast.promise(promise, {
       success: { title: 'Sync successful', description: 'Looks great', duration: 2000 },
-      error: { title: 'Sync failed', description: 'Something went wrong' },
+      error: (err) => ({ title: 'Sync failed', description: err.message }),
       loading: { title: 'Syncing...', description: 'Please wait' },
     });
     refreshAfter(promise);
@@ -109,7 +109,7 @@ export default function App() {
     promise.then(done, done);
     toast.promise(promise, {
       success: { title: 'Sync successful', description: 'Looks great', duration: 2000 },
-      error: { title: 'Sync failed', description: 'Something went wrong' },
+      error: (err) => ({ title: 'Sync failed', description: err.message }),
       loading: { title: 'Syncing all connections...', description: 'Please wait' },
     });
     refreshAfter(promise);
@@ -181,8 +181,8 @@ export default function App() {
               </ModalBody>
               <ModalFooter>
                 <Button
-                  onClick={() => connect(newConnectionName)}
-                  isDisabled={newConnectionName.length === 0}
+                  onClick={() => connect(newConnectionName.trim())}
+                  isDisabled={newConnectionName.trim().length === 0}
                 >
                   Next
                 </Button>

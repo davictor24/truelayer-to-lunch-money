@@ -213,6 +213,31 @@ describe('adding a connection', () => {
     expect(next).toBeDisabled();
   });
 
+  it('does not enable Next for a name of only spaces', async () => {
+    const { user } = await renderAppWithList();
+    const dialog = await openAddDialog(user);
+    const input = within(dialog).getByRole('textbox');
+    const next = within(dialog).getByRole('button', { name: 'Next' });
+
+    await user.type(input, '   ');
+    expect(next).toBeDisabled();
+
+    await user.type(input, 'Fake');
+    expect(next).toBeEnabled();
+  });
+
+  it('trims spaces from the name it sends', async () => {
+    handlers['GET /auth'] = () => mockResponse(200, { authURL: AUTH_URL });
+    const { user } = await renderAppWithList();
+    const dialog = await openAddDialog(user);
+
+    await user.type(within(dialog).getByRole('textbox'), '  Fake New Account  ');
+    await user.click(within(dialog).getByRole('button', { name: 'Next' }));
+
+    await waitFor(() => expect(callsTo('GET', '/auth')).toHaveLength(1));
+    expect(queryOf(callsTo('GET', '/auth')[0]).get('name')).toBe('Fake New Account');
+  });
+
   it('requests an auth URL for the name and redirects to it', async () => {
     handlers['GET /auth'] = () => mockResponse(200, { authURL: AUTH_URL });
     const { user } = await renderAppWithList();
@@ -435,9 +460,9 @@ describe('syncing one connection', () => {
   });
 
   it.each([
-    ['the API fails', () => mockResponse(500)],
-    ['the network fails', () => Promise.reject(new TypeError('Failed to fetch'))],
-  ])('shows a failure toast and does not refetch when %s', async (_label, handler) => {
+    ['the API fails', () => mockResponse(500), "Failed to sync 'Fake Current Account'"],
+    ['the network fails', () => Promise.reject(new TypeError('Failed to fetch')), 'Failed to fetch'],
+  ])('shows a failure toast with the error and does not refetch when %s', async (_label, handler, message) => {
     handlers['POST /connections/sync/Fake%20Current%20Account'] = handler;
     const { user } = await renderAppWithList();
     const dialog = await openDetails(user, 'Fake Current Account');
@@ -445,7 +470,8 @@ describe('syncing one connection', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Sync' }));
 
     expect(await screen.findByText('Sync failed')).toBeInTheDocument();
-    expect(screen.getByText('Something went wrong')).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
     await dialogGone();
     expect(screen.getByText('2 hours ago')).toBeInTheDocument();
     expect(callsTo('GET', '/connections')).toHaveLength(1);
@@ -578,16 +604,17 @@ describe('syncing all connections', () => {
   });
 
   it.each([
-    ['the API fails', () => mockResponse(500)],
-    ['the network fails', () => Promise.reject(new TypeError('Failed to fetch'))],
-  ])('shows a failure toast and does not refetch when %s', async (_label, handler) => {
+    ['the API fails', () => mockResponse(500), 'Failed to sync all connections'],
+    ['the network fails', () => Promise.reject(new TypeError('Failed to fetch')), 'Failed to fetch'],
+  ])('shows a failure toast with the error and does not refetch when %s', async (_label, handler, message) => {
     handlers['POST /connections/sync'] = handler;
     const { user } = await renderAppWithList();
 
     await user.click(screen.getByRole('button', { name: 'Sync all connections' }));
 
     expect(await screen.findByText('Sync failed')).toBeInTheDocument();
-    expect(screen.getByText('Something went wrong')).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText('Something went wrong')).not.toBeInTheDocument();
     expect(callsTo('GET', '/connections')).toHaveLength(1);
   });
 });
