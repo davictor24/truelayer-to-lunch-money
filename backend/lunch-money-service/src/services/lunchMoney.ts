@@ -520,7 +520,10 @@ export class LunchMoneyService {
     if (attempt >= MAX_RETRIES) {
       throw new Error(`Gave up ${what} after ${attempt} attempts: ${reason}`);
     }
-    const waitMs = overrideMs ?? Math.min(BASE_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS);
+    // An unusable override (e.g. a reset header that isn't a number) falls back to the backoff
+    const waitMs = overrideMs !== undefined && Number.isFinite(overrideMs) && overrideMs >= 0
+      ? overrideMs
+      : Math.min(BASE_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS);
     logger.warn(`Transient failure ${what} (attempt ${attempt}/${MAX_RETRIES}): ${reason}. Retrying in ${waitMs}ms`);
     await new Promise((resolve) => { setTimeout(resolve, waitMs); });
   }

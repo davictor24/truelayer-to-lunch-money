@@ -110,6 +110,18 @@ describe('fetchJson retries', () => {
     assert.deepEqual(retryDelays(warn), [100]);
   });
 
+  ['soon', 'NaN', '9'.repeat(400)].forEach((reset) => {
+    test(`a 429 with an unusable reset header "${reset.slice(0, 10)}" uses exponential backoff`, async () => {
+      fetchSequence([
+        textResponse('', 429, { 'X-Ratelimit-Reset': reset }),
+        textResponse('', 429, { 'X-Ratelimit-Reset': reset }),
+        jsonResponse({ ok: 1 }),
+      ]);
+      await settle(service.fetchJson(URL_UNDER_TEST, OPTIONS, 'x'));
+      assert.deepEqual(retryDelays(warn), [1000, 2000]);
+    });
+  });
+
   test('a 429 without a reset header uses exponential backoff', async () => {
     fetchSequence([textResponse('', 429), textResponse('', 429), jsonResponse({ ok: 1 })]);
     await settle(service.fetchJson(URL_UNDER_TEST, OPTIONS, 'x'));
