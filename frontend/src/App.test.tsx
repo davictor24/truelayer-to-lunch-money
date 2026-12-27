@@ -101,6 +101,8 @@ describe('loading connections', () => {
     expect(screen.getByText('3 days ago')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Mock Bank' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Sample Building Society' })).toBeInTheDocument();
+    expect(screen.getByText('Expired')).toBeInTheDocument();
+    expect(screen.queryByText(/^Expires in/)).not.toBeInTheDocument();
     expect(screen.queryByText('No connections')).not.toBeInTheDocument();
     expect(callsTo('GET', '/connections')).toHaveLength(1);
   });

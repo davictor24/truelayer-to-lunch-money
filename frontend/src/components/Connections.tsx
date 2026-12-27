@@ -25,6 +25,7 @@ import {
   AlertDialogContent,
   AlertDialogHeader,
   AlertDialogFooter,
+  Badge,
 } from '@chakra-ui/react';
 import { FaRegClock } from 'react-icons/fa';
 import dayjs from 'dayjs';
@@ -32,6 +33,17 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import { Connection } from '../services/truelayer';
 
 dayjs.extend(relativeTime);
+
+const WARN_DAYS = 7;
+
+/** A short warning for a connection that has expired or expires within a week. */
+export function expiryWarning(expiresAt: number, now = Date.now()) {
+  if (expiresAt <= now) return { label: 'Expired', color: 'red' };
+  const days = dayjs(expiresAt).startOf('day').diff(dayjs(now).startOf('day'), 'day');
+  if (days > WARN_DAYS) return undefined;
+  if (days === 0) return { label: 'Expires today', color: 'orange' };
+  return { label: `Expires in ${days} ${days === 1 ? 'day' : 'days'}`, color: 'orange' };
+}
 
 interface ConnectionsProps {
   connections: Connection[];
@@ -89,46 +101,52 @@ export default function Connections(props: ConnectionsProps) {
         overflow="hidden"
         spacing={0}
       >
-        {connections.map((connection, index) => (
-          <Fragment key={connection.name}>
-            <Flex
-              w="100%"
-              justify="space-between"
-              alignItems="center"
-              cursor="pointer"
-              _hover={{ bg: 'gray.200' }}
-              _dark={{ _hover: { bg: 'gray.700' } }}
-              onClick={() => handleOpen(index)}
-            >
-              <Stack spacing={0} direction="row" alignItems="center">
-                <Flex p={4}>
-                  <Avatar size="md" name={connection.provider.name} src={connection.provider.logo_url} />
-                </Flex>
-                <Flex direction="column" p={2}>
-                  <Text
-                    color="black"
-                    _dark={{ color: 'white' }}
-                    fontSize={{ base: 'sm', sm: 'md', md: 'lg' }}
-                    fontWeight="600"
-                  >
-                    {connection.name}
-                  </Text>
-                  <HStack>
-                    <Icon as={FaRegClock} color="blue.400" />
-                    <Text
-                      color="gray.400"
-                      _dark={{ color: 'gray.200' }}
-                      fontSize={{ base: 'sm', sm: 'md' }}
-                    >
-                      {dayjs(new Date(connection.last_synced)).from(new Date())}
-                    </Text>
-                  </HStack>
-                </Flex>
-              </Stack>
-            </Flex>
-            {connections.length - 1 !== index && <Divider m={0} />}
-          </Fragment>
-        ))}
+        {connections.map((connection, index) => {
+          const warning = expiryWarning(connection.expires_at);
+          return (
+            <Fragment key={connection.name}>
+              <Flex
+                w="100%"
+                justify="space-between"
+                alignItems="center"
+                cursor="pointer"
+                _hover={{ bg: 'gray.200' }}
+                _dark={{ _hover: { bg: 'gray.700' } }}
+                onClick={() => handleOpen(index)}
+              >
+                <Stack spacing={0} direction="row" alignItems="center">
+                  <Flex p={4}>
+                    <Avatar size="md" name={connection.provider.name} src={connection.provider.logo_url} />
+                  </Flex>
+                  <Flex direction="column" p={2}>
+                    <HStack>
+                      <Text
+                        color="black"
+                        _dark={{ color: 'white' }}
+                        fontSize={{ base: 'sm', sm: 'md', md: 'lg' }}
+                        fontWeight="600"
+                      >
+                        {connection.name}
+                      </Text>
+                      {warning && <Badge colorScheme={warning.color}>{warning.label}</Badge>}
+                    </HStack>
+                    <HStack>
+                      <Icon as={FaRegClock} color="blue.400" />
+                      <Text
+                        color="gray.400"
+                        _dark={{ color: 'gray.200' }}
+                        fontSize={{ base: 'sm', sm: 'md' }}
+                      >
+                        {dayjs(new Date(connection.last_synced)).from(new Date())}
+                      </Text>
+                    </HStack>
+                  </Flex>
+                </Stack>
+              </Flex>
+              {connections.length - 1 !== index && <Divider m={0} />}
+            </Fragment>
+          );
+        })}
       </VStack>
       {openedConnection
         && (

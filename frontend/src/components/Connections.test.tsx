@@ -3,7 +3,7 @@ import {
   screen, waitFor, within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import Connections from './Connections';
+import Connections, { expiryWarning } from './Connections';
 import {
   render, makeConnection, HOUR, DAY, MINUTE,
 } from '../test-utils';
@@ -77,6 +77,54 @@ describe('connection list', () => {
   it('does not open any dialog until a row is clicked', () => {
     setup();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('expiry badge', () => {
+  // Midday local time, in a month with no clock changes
+  const NOW = new Date(2026, 5, 15, 12).getTime();
+
+  it.each([
+    ['a minute ago', NOW - MINUTE, { label: 'Expired', color: 'red' }],
+    ['right now', NOW, { label: 'Expired', color: 'red' }],
+    ['later today', NOW + 11 * HOUR + 30 * MINUTE, { label: 'Expires today', color: 'orange' }],
+    ['just after midnight', NOW + 12 * HOUR + 30 * MINUTE, { label: 'Expires in 1 day', color: 'orange' }],
+    ['in 3 days', NOW + 3 * DAY, { label: 'Expires in 3 days', color: 'orange' }],
+    ['in 7 days', NOW + 7 * DAY, { label: 'Expires in 7 days', color: 'orange' }],
+    ['in 8 days', NOW + 8 * DAY, undefined],
+    ['in 90 days', NOW + 90 * DAY, undefined],
+  ])('for a connection that expires %s', (_label, expiresAt, expected) => {
+    expect(expiryWarning(expiresAt, NOW)).toEqual(expected);
+  });
+
+  describe('on the list', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('shows a badge only for expired and soon to expire connections', () => {
+      setup([
+        makeConnection({ name: 'Fake Expired', expires_at: NOW - DAY }),
+        makeConnection({ name: 'Fake Today', expires_at: NOW + 2 * HOUR }),
+        makeConnection({ name: 'Fake Soon', expires_at: NOW + 3 * DAY }),
+        makeConnection({ name: 'Fake Later', expires_at: NOW + 30 * DAY }),
+      ]);
+
+      expect(screen.getByText('Expired')).toBeInTheDocument();
+      expect(screen.getByText('Expires today')).toBeInTheDocument();
+      expect(screen.getByText('Expires in 3 days')).toBeInTheDocument();
+      expect(screen.getAllByText(/^Expire/)).toHaveLength(3);
+    });
+
+    it('shows no badge when nothing expires soon', () => {
+      setup([makeConnection({ expires_at: NOW + 8 * DAY })]);
+      expect(screen.queryByText(/^Expire/)).not.toBeInTheDocument();
+    });
   });
 });
 
