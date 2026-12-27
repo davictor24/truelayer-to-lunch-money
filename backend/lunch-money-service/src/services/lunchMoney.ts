@@ -149,7 +149,7 @@ export class LunchMoneyService {
 
       let assetID = this.getAssetID(assetKey);
 
-      if (assetID) {
+      if (assetID !== undefined) {
         // 1. If we have the asset, update the balance if a new one was specified
         if (asset.balance) {
           logger.info(`New balance was specified for asset ${assetKey}, will update asset`);

@@ -319,6 +319,16 @@ describe('processTransactions', () => {
     );
   });
 
+  test('a known asset with id 0 is used, not created again', async () => {
+    service.cacheAsset(DEFAULT_KEY, 0);
+    await service.processTransactions({ source: source({ balance: 2 }), transactions: [txn()] });
+    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
+      'PUT /v1/assets/0',
+      'POST /v1/transactions',
+    ]);
+    assert.equal(inserted()[0].transactions[0].asset_id, 0);
+  });
+
   test('known asset with a zero balance still updates it', async () => {
     service.cacheAsset(DEFAULT_KEY, 7);
     await service.processTransactions({ source: source({ balance: 0 }), transactions: [] });
