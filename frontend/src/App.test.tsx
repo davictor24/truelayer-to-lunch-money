@@ -4,7 +4,7 @@ import {
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from './App';
-import truelayerService, { Connection } from './services/truelayer';
+import { Connection } from './services/truelayer';
 import {
   makeConnection, mockResponse, mockWindowLocation, deferred, HOUR, DAY,
 } from './test-utils';
@@ -14,35 +14,6 @@ type Handler = (url: string) => Response | Promise<Response>;
 let fetchMock: jest.Mock;
 let handlers: Record<string, Handler>;
 let restoreLocation: () => void;
-
-/*
- * Known bug: App.tsx chains `promise.then(() => getConnections())` onto the
- * disconnect, sync and sync-all promises without a catch, so a failed request
- * also leaves an unhandled promise rejection behind, which Jest reports as an
- * error. For the failure-path tests only, wrap the real service method so that
- * promises chained off its result are marked as handled. The request still goes
- * through the real service and the mocked fetch.
- */
-class HandledChainPromise<T> extends Promise<T> {
-  then<R1 = T, R2 = never>(
-    onfulfilled?: ((value: T) => R1 | PromiseLike<R1>) | null,
-    onrejected?: ((reason: unknown) => R2 | PromiseLike<R2>) | null,
-  ): Promise<R1 | R2> {
-    const derived = super.then(onfulfilled, onrejected);
-    Promise.prototype.then.call(derived, undefined, () => undefined);
-    return derived;
-  }
-}
-
-const toleratesKnownUnhandledRejection = (method: 'disconnect' | 'sync' | 'syncAll') => {
-  type Method = (name?: string) => Promise<void>;
-  const original = truelayerService[method].bind(truelayerService) as Method;
-  jest.spyOn(truelayerService, method).mockImplementation(
-    (name?: string) => new HandledChainPromise<void>((resolve, reject) => {
-      original(name).then(resolve, reject);
-    }),
-  );
-};
 
 const ORIGIN = 'https://frontend.example.test';
 const PATHNAME = '/';
@@ -370,7 +341,6 @@ describe('disconnecting', () => {
   });
 
   it('shows the error, keeps the connection and does not refetch on failure', async () => {
-    toleratesKnownUnhandledRejection('disconnect');
     handlers['DELETE /connections/Fake%20Current%20Account'] = () => mockResponse(500);
     const { user } = await renderAppWithList();
     const dialog = await openDetails(user, 'Fake Current Account');
@@ -412,7 +382,6 @@ describe('syncing one connection', () => {
     ['the API fails', () => mockResponse(500)],
     ['the network fails', () => Promise.reject(new TypeError('Failed to fetch'))],
   ])('shows a failure toast and does not refetch when %s', async (_label, handler) => {
-    toleratesKnownUnhandledRejection('sync');
     handlers['POST /connections/sync/Fake%20Current%20Account'] = handler;
     const { user } = await renderAppWithList();
     const dialog = await openDetails(user, 'Fake Current Account');
@@ -470,7 +439,6 @@ describe('syncing all connections', () => {
     ['the API fails', () => mockResponse(500)],
     ['the network fails', () => Promise.reject(new TypeError('Failed to fetch'))],
   ])('shows a failure toast and does not refetch when %s', async (_label, handler) => {
-    toleratesKnownUnhandledRejection('syncAll');
     handlers['POST /connections/sync'] = handler;
     const { user } = await renderAppWithList();
 

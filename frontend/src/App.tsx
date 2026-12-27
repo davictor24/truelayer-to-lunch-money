@@ -54,6 +54,11 @@ export default function App() {
     }
   }, [toast]);
 
+  // The toast already shows any error, so only refresh after a success
+  const refreshAfter = (promise: Promise<void>) => {
+    promise.then(() => getConnections(), () => undefined);
+  };
+
   const connect = (name: string) => {
     onClose();
     toast.promise(truelayerService.connect(name), {
@@ -70,7 +75,7 @@ export default function App() {
       error: (err) => ({ title: 'An error occurred', description: err.message }),
       loading: { title: 'Disconnecting...', description: 'Please wait' },
     });
-    promise.then(() => getConnections());
+    refreshAfter(promise);
   };
 
   const sync = (name: string) => {
@@ -80,7 +85,7 @@ export default function App() {
       error: { title: 'Sync failed', description: 'Something went wrong' },
       loading: { title: 'Syncing...', description: 'Please wait' },
     });
-    promise.then(() => getConnections());
+    refreshAfter(promise);
   };
 
   const syncAll = () => {
@@ -90,7 +95,7 @@ export default function App() {
       error: { title: 'Sync failed', description: 'Something went wrong' },
       loading: { title: 'Syncing all connections...', description: 'Please wait' },
     });
-    promise.then(() => getConnections());
+    refreshAfter(promise);
   };
 
   useEffect(() => {
