@@ -216,6 +216,12 @@ describe('insertTransactions', () => {
     await service.insertTransactions(batch());
   });
 
+  test('a 204 with no body is fine', async () => {
+    api.overrides.push(() => new Response(null, { status: 204 }));
+    await service.insertTransactions(batch());
+    assert.equal(api.calls.length, 1);
+  });
+
   test('a 4xx rejects', async () => {
     api.overrides.push(() => jsonResponse({ error: 'bad' }, 400));
     await assert.rejects(service.insertTransactions(batch()), /Error inserting transactions: 400/);

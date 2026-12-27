@@ -73,9 +73,23 @@ describe('fetchJson success', () => {
     assert.deepEqual(await service.fetchJson(URL_UNDER_TEST, OPTIONS, 'x'), { ok: true });
   });
 
-  test('an empty JSON body gives undefined', async () => {
+  test('an empty JSON body gives an empty object', async () => {
     fetchSequence([new Response('', { status: 200, headers: { 'content-type': 'application/json' } })]);
-    assert.equal(await service.fetchJson(URL_UNDER_TEST, OPTIONS, 'x'), undefined);
+    assert.deepEqual(await service.fetchJson(URL_UNDER_TEST, OPTIONS, 'x'), {});
+  });
+
+  test('a 204 with no body and no content type is a success, not retried', async () => {
+    const fetchMock = fetchSequence([new Response(null, { status: 204 })]);
+    assert.deepEqual(await service.fetchJson(URL_UNDER_TEST, OPTIONS, 'x'), {});
+    assert.equal(fetchMock.mock.callCount(), 1);
+    assert.equal(warn.mock.callCount(), 0);
+  });
+
+  test('a 200 with an empty text/html body is a success, not retried', async () => {
+    const fetchMock = fetchSequence([textResponse('', 200)]);
+    assert.deepEqual(await service.fetchJson(URL_UNDER_TEST, OPTIONS, 'x'), {});
+    assert.equal(fetchMock.mock.callCount(), 1);
+    assert.equal(warn.mock.callCount(), 0);
   });
 });
 

@@ -501,13 +501,18 @@ export class LunchMoneyService {
         throw new Error(`Error ${what}: ${response.status} ${snippet(body)}`);
       }
 
+      // 2xx with an empty body (e.g. a 204) is a success, whatever the content type.
+      if (body.trim() === '') {
+        return {};
+      }
+
       // 2xx but not JSON (e.g. a proxied HTML page) — transient.
       if (!(response.headers.get('content-type') ?? '').includes('application/json')) {
         await this.backoff(attempt, what, `non-JSON response: ${snippet(body)}`);
         continue;
       }
       try {
-        return body ? JSON.parse(body) : undefined;
+        return JSON.parse(body);
       } catch {
         await this.backoff(attempt, what, `unparseable JSON: ${snippet(body)}`);
       }
