@@ -204,7 +204,7 @@ describe('queueTransactionsForConnectionNameWayBack', () => {
     const queue = mock.method(
       truelayerService,
       'queueTransactionsForConnectionNameWayBack',
-      async () => {},
+      async () => true,
     );
     const { recorded } = await call(
       queueTransactionsForConnectionNameWayBack,
@@ -212,6 +212,21 @@ describe('queueTransactionsForConnectionNameWayBack', () => {
     );
     assert.deepEqual(queue.mock.calls[0].arguments, ['test-connection']);
     assert.equal(recorded.status, 204);
+  });
+
+  test('404 for a connection that does not exist', async () => {
+    mock.method(
+      truelayerService,
+      'queueTransactionsForConnectionNameWayBack',
+      async () => false,
+    );
+    const { recorded, next } = await call(
+      queueTransactionsForConnectionNameWayBack,
+      { params: { name: 'unknown' } },
+    );
+    assert.equal(recorded.status, 404);
+    assert.equal(recorded.body, 'Connection not found');
+    assert.equal(next.mock.callCount(), 0);
   });
 
   test('passes an error to next', async () => {

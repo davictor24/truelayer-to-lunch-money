@@ -993,18 +993,18 @@ describe('way-back syncs', () => {
     const find = mock.method(ConnectionModel, 'find', () => query([connection]));
     const fetchMock = mockFetch(bankAPI({ balances: { 'acc-1': { current: 7 } } }));
 
-    await service.queueTransactionsForConnectionNameWayBack('test-connection');
+    assert.equal(await service.queueTransactionsForConnectionNameWayBack('test-connection'), true);
 
     assert.deepEqual(find.mock.calls[0].arguments, [{ connection_name: 'test-connection' }]);
     assertWayBackWindow(fetchedURLs(fetchMock));
     assert.equal(sent()[0].messages[0].value.source.balance, 7);
   });
 
-  test('queueTransactionsForConnectionNameWayBack does nothing for an unknown name', async () => {
+  test('queueTransactionsForConnectionNameWayBack says so for an unknown name', async () => {
     const { service, send } = setup();
     mock.method(ConnectionModel, 'find', () => query([]));
     const fetchMock = mockFetch(bankAPI());
-    await service.queueTransactionsForConnectionNameWayBack('unknown');
+    assert.equal(await service.queueTransactionsForConnectionNameWayBack('unknown'), false);
     assert.equal(fetchMock.mock.callCount(), 0);
     assert.equal(send.mock.callCount(), 0);
   });

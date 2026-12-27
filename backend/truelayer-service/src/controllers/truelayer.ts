@@ -81,8 +81,11 @@ export async function queueTransactionsForConnectionNameWayBack(
 ) {
   try {
     const { name } = req.params;
-    await truelayerService.queueTransactionsForConnectionNameWayBack(name);
-    res.status(204).send();
+    if (await truelayerService.queueTransactionsForConnectionNameWayBack(name)) {
+      res.status(204).send();
+    } else {
+      res.status(404).send('Connection not found');
+    }
   } catch (err) {
     next(err);
   }

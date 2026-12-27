@@ -220,23 +220,27 @@ export class TruelayerService {
     );
   }
 
+  // Returns false when there is no connection with that name
   async queueTransactionsForConnectionName(
     name: string,
     since?: Date,
     includeCurrentBalance?: boolean,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const connection = await ConnectionModel.find({ connection_name: name }).exec();
-    if (connection.length > 0) {
-      await this.queueTransactionsForConnection(
-        connection[0],
-        since,
-        includeCurrentBalance,
-      );
+    if (connection.length === 0) {
+      return false;
     }
+    await this.queueTransactionsForConnection(
+      connection[0],
+      since,
+      includeCurrentBalance,
+    );
+    return true;
   }
 
-  async queueTransactionsForConnectionNameWayBack(name: string): Promise<void> {
-    await this.queueTransactionsForConnectionName(
+  // Returns false when there is no connection with that name
+  async queueTransactionsForConnectionNameWayBack(name: string): Promise<boolean> {
+    return this.queueTransactionsForConnectionName(
       name,
       dateDaysAgo(new Date(), TruelayerService.WAY_BACK_DAYS),
       true,
