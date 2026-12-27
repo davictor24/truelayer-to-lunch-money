@@ -50,7 +50,9 @@ export default function App() {
         loading: { title: 'Fetching connections...', description: 'Please wait' },
       });
     } else {
-      promise();
+      promise().catch((err) => {
+        toast({ status: 'error', title: 'An error occurred', description: err.message });
+      });
     }
   }, [toast]);
 

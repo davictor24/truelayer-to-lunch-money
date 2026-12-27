@@ -396,6 +396,23 @@ describe('syncing one connection', () => {
   });
 });
 
+describe('refreshing after an action', () => {
+  it('shows an error when the refresh fails', async () => {
+    handlers['POST /connections/sync'] = () => {
+      handlers['GET /connections'] = () => mockResponse(500);
+      return mockResponse(204);
+    };
+    const { user } = await renderAppWithList();
+
+    await user.click(screen.getByRole('button', { name: 'Sync all connections' }));
+
+    expect(await screen.findByText('Sync successful')).toBeInTheDocument();
+    expect(await screen.findByText('Failed to get connections')).toBeInTheDocument();
+    expect(screen.getByText('An error occurred')).toBeInTheDocument();
+    expect(callsTo('GET', '/connections')).toHaveLength(2);
+  });
+});
+
 describe('syncing all connections', () => {
   it('syncs everything, shows progress, then refreshes the list', async () => {
     const list = fakeConnections();
