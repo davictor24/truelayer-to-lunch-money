@@ -6,6 +6,8 @@ export interface Account {
   account_number: AccountNumber;
   currency: string;
   display_name: string;
+  // The name the account is synced to Lunch Money under (see services/accountNames.ts)
+  lunch_money_name?: string;
   update_timestamp: Date;
 }
 
@@ -31,5 +33,6 @@ export const AccountSchema = new Schema<Account>({
   account_number: { type: AccountNumberSchema, required: true },
   currency: { type: String, required: true },
   display_name: { type: String, required: true },
+  lunch_money_name: String,
   update_timestamp: { type: Date, required: true },
 });

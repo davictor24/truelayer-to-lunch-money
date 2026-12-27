@@ -10,7 +10,7 @@
     "start": "npm run build && npm run start:prod",
     "start:prod": "node --enable-source-maps .",
     "start:dev": "ts-node-dev --respawn src/index.ts",
-    "test": "true"
+    "test": "tsc && node --test dist/services/accountNames.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
