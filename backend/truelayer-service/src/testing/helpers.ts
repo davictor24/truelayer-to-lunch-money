@@ -23,6 +23,15 @@ export const text = (body: string, status: number): Response => new Response(
 
 export type FetchHandler = (url: URL, init?: RequestInit) => Response | Promise<Response>;
 
+// Node 21 exposes fetch as a lazy getter, which mock.method refuses to mock.
+// Make it a plain property so mock.method(globalThis, 'fetch', ...) works on every version.
+Object.defineProperty(globalThis, 'fetch', {
+  value: globalThis.fetch,
+  writable: true,
+  configurable: true,
+  enumerable: true,
+});
+
 // Replaces the global fetch. Each call gets the parsed URL and the request options.
 export function mockFetch(handler: FetchHandler) {
   return mock.method(
