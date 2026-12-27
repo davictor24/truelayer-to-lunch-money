@@ -177,12 +177,13 @@ describe('syncAll', () => {
 
 describe('default service and config', () => {
   const originalEnv = { ...process.env };
-  const setEnv = (nodeEnv: 'development' | 'production', origin: string) => {
+  const setEnv = (nodeEnv: 'development' | 'production', origin?: string) => {
     process.env = {
       ...originalEnv,
       NODE_ENV: nodeEnv,
       REACT_APP_TRUELAYER_SERVICE_ORIGIN: origin,
     };
+    if (origin === undefined) delete process.env.REACT_APP_TRUELAYER_SERVICE_ORIGIN;
   };
 
   afterEach(() => {
@@ -203,6 +204,18 @@ describe('default service and config', () => {
     await (await loadDefaultService()).getConnections();
 
     expect(fetchMock).toHaveBeenCalledWith('https://service.example.test/truelayer/connections');
+  });
+
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+  ])('uses the same origin outside development when the origin is %s', async (_label, origin) => {
+    setEnv('production', origin);
+    fetchMock.mockResolvedValue(mockResponse(200, []));
+
+    await (await loadDefaultService()).getConnections();
+
+    expect(fetchMock).toHaveBeenCalledWith('/truelayer/connections');
   });
 
   it('uses localhost:8080 in development', async () => {
