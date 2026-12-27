@@ -76,6 +76,26 @@ describe('auth', () => {
     assert.equal(getAuthURL.mock.callCount(), 0);
   });
 
+  ['', 'b', '/done', 'app.example.test/done', 'data:text/html,hi', 'ftp://app.example.test/']
+    .forEach((url) => {
+      test(`400 for a URL that is not an absolute web address: "${url}"`, async () => {
+        const getAuthURL = mock.method(truelayerService, 'getAuthURL', () => 'unused');
+        const { recorded, next } = await call(auth, { query: { name: 'test-connection', url } });
+        assert.equal(recorded.status, 400);
+        assert.equal(recorded.body, 'Invalid URL parameter');
+        assert.equal(getAuthURL.mock.callCount(), 0);
+        assert.equal(next.mock.callCount(), 0);
+      });
+    });
+
+  test('accepts an http URL', async () => {
+    mock.method(truelayerService, 'getAuthURL', () => 'https://auth.example.test/?x=1');
+    const { recorded } = await call(auth, {
+      query: { name: 'test-connection', url: 'http://localhost:3000/' },
+    });
+    assert.deepEqual(recorded.json, { authURL: 'https://auth.example.test/?x=1' });
+  });
+
   test('returns the auth URL for the name and URL', async () => {
     const getAuthURL = mock.method(truelayerService, 'getAuthURL', () => 'https://auth.example.test/?x=1');
     const { recorded, next } = await call(auth, {
@@ -90,7 +110,9 @@ describe('auth', () => {
   test('passes a configuration error to next', async () => {
     const error = new Error('TRUELAYER_CLIENT_ID environment variable not specified');
     mock.method(truelayerService, 'getAuthURL', () => { throw error; });
-    const { recorded, next } = await call(auth, { query: { name: 'a', url: 'b' } });
+    const { recorded, next } = await call(auth, {
+      query: { name: 'a', url: 'https://app.example.test/done' },
+    });
     assert.deepEqual(next.mock.calls[0].arguments, [error]);
     assert.equal(recorded.json, undefined);
   });
@@ -123,7 +145,8 @@ describe('redirect', () => {
 
     assert.deepEqual(decodeState.mock.calls[0].arguments, ['fake-state']);
     assert.deepEqual(create.mock.calls[0].arguments, ['test-connection', 'fake-code']);
-    assert.equal(recorded.status, 301);
+    // A temporary redirect, so browsers do not cache it
+    assert.equal(recorded.status, 302);
     assert.equal(recorded.headers.Location, 'https://app.example.test/done');
     assert.equal(next.mock.callCount(), 0);
   });

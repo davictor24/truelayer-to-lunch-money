@@ -11,11 +11,24 @@ interface ConnectionResponse {
   };
 }
 
+// Where to send the user back to once they have connected: only an absolute http(s) URL
+function isWebURL(url: unknown): url is string {
+  if (typeof url !== 'string') {
+    return false;
+  }
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export async function auth(req: Request, res: Response, next: NextFunction) {
   const { name, url } = req.query;
   if (typeof name !== 'string' || !name) {
     res.status(400).send('Invalid connection name');
-  } else if (typeof url !== 'string') {
+  } else if (!isWebURL(url)) {
     res.status(400).send('Invalid URL parameter');
   } else {
     try {
@@ -37,7 +50,8 @@ export async function redirect(req: Request, res: Response, next: NextFunction) 
       const decodedState = truelayerService.decodeState(state);
       await truelayerService.createConnection(decodedState.name, code);
       res.set('Location', decodedState.url);
-      res.status(301).send();
+      // 302 rather than 301, which browsers may cache
+      res.status(302).send();
     } catch (err) {
       next(err);
     }
