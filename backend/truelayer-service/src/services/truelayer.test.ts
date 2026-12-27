@@ -878,6 +878,26 @@ describe('queueTransactions', () => {
     await assert.rejects(service.queueTransactions(), /invalid_token/);
   });
 
+  test('logs how many connections it is syncing', async () => {
+    const { service } = setup();
+    const one = [await fakeConnection({ accounts: [], cards: [] })];
+    const two = [...one, await fakeConnection({ connection_name: 'second', accounts: [], cards: [] })];
+    const find = mock.method(ConnectionModel, 'find', () => query(one));
+    const info = mock.method(logger, 'info', () => logger);
+    const queueing = () => info.mock.calls
+      .map((call) => String(call.arguments[0]))
+      .filter((line) => line.startsWith('Queueing transactions for '));
+
+    await service.queueTransactions();
+    find.mock.mockImplementation(() => query(two));
+    await service.queueTransactions();
+
+    assert.deepEqual(queueing().filter((line) => !line.includes(' since ')), [
+      'Queueing transactions for 1 connection',
+      'Queueing transactions for 2 connections',
+    ]);
+  });
+
   test('does nothing without connections', async () => {
     const { service, send } = setup();
     mock.method(ConnectionModel, 'find', () => query([]));

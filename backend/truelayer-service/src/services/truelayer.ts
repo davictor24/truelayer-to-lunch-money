@@ -185,7 +185,7 @@ export class TruelayerService {
   ): Promise<void> {
     const connections = await this.getConnections();
     const count = connections.length;
-    logger.info(`Queueing transactions for ${count} connections${count === 1 ? '' : 's'}`);
+    logger.info(`Queueing transactions for ${count} connection${count === 1 ? '' : 's'}`);
     await Promise.all(
       connections.map((connection) => this.queueTransactionsForConnection(
         connection,
