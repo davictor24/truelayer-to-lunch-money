@@ -197,14 +197,26 @@ export class TruelayerService {
 
   async queueTransactionsWayBack(): Promise<void> {
     const connections = await this.getConnections();
+    const since = dateDaysAgo(new Date(), TruelayerService.WAY_BACK_DAYS);
+    // Each connection refreshes its accounts and cards on its own. One that cannot (say its
+    // consent has expired) still syncs with the list it has, and the others carry on.
     await Promise.all(
-      connections.map((connection) => this.updateTransactionSources(
-        connection,
-      )),
-    );
-    await this.queueTransactions(
-      dateDaysAgo(new Date(), TruelayerService.WAY_BACK_DAYS),
-      true,
+      connections.map(async (connection) => {
+        const name = connection.connection_name;
+        try {
+          await this.updateTransactionSources(connection);
+        } catch (err) {
+          logger.error(
+            `Could not refresh the accounts and cards for ${name}, syncing the saved ones`,
+          );
+          logger.error(err instanceof Error ? err.stack : String(err));
+        }
+        // Read it back for the lists and any access token the refresh saved
+        const latest = await ConnectionModel.findOne({ connection_name: name }).exec();
+        if (latest) {
+          await this.queueTransactionsForConnection(latest, since, true);
+        }
+      }),
     );
   }
 

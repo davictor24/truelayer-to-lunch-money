@@ -830,6 +830,7 @@ describe('way-back syncs', () => {
     const { service, sent, update } = setup();
     const connection = await fakeConnection({ cards: [] });
     mock.method(ConnectionModel, 'find', () => query([connection]));
+    const findOne = mock.method(ConnectionModel, 'findOne', () => query(connection));
     const fetchMock = mockFetch((url) => {
       if (url.pathname === '/data/v1/accounts') return json({ results: [fakeAccount()] });
       if (url.pathname === '/data/v1/cards') return json({ error: 'not_supported' }, 501);
@@ -853,6 +854,65 @@ describe('way-back syncs', () => {
     assert.deepEqual(filter, { connection_name: 'test-connection' });
     assert.equal(change.accounts.length, 1);
     assert.deepEqual(change.cards, []);
+    assert.deepEqual(findOne.mock.calls[0].arguments, [{ connection_name: 'test-connection' }]);
+  });
+
+  test('queueTransactionsWayBack syncs the refreshed lists, read back from the database', async () => {
+    const { service, sent } = setup();
+    const connection = await fakeConnection({ cards: [] });
+    const refreshed = await fakeConnection({
+      accounts: [fakeAccount({ account_id: 'acc-2', display_name: 'Savings' })],
+      cards: [],
+    });
+    mock.method(ConnectionModel, 'find', () => query([connection]));
+    mock.method(ConnectionModel, 'findOne', () => query(refreshed));
+    mockFetch((url) => {
+      if (url.pathname === '/data/v1/accounts') {
+        return json({ results: [fakeAccount({ account_id: 'acc-2', display_name: 'Savings' })] });
+      }
+      if (url.pathname === '/data/v1/cards') return json({ results: [] });
+      return bankAPI()(url);
+    });
+
+    await service.queueTransactionsWayBack();
+
+    assert.deepEqual(sent().map((record) => record.messages[0].value.source.account_id), ['acc-2']);
+  });
+
+  test('queueTransactionsWayBack still syncs every connection when one cannot refresh', async () => {
+    const { service, sent } = setup();
+    const expired = await fakeConnection({
+      connection_name: 'expired-connection',
+      access_token: { token: await encrypt('expired-token'), expires_in: new Date(Date.now() + DAY) },
+      accounts: [fakeAccount({ account_id: 'acc-old' })],
+      cards: [],
+    });
+    const working = await fakeConnection({ cards: [] });
+    const connections = [expired, working];
+    mock.method(ConnectionModel, 'find', () => query(connections));
+    mock.method(ConnectionModel, 'findOne', (filter: { connection_name: string }) => query(
+      connections.find((c) => c.connection_name === filter.connection_name),
+    ));
+    const errors = mock.method(logger, 'error', () => logger);
+    mockFetch((url, init) => {
+      if (url.pathname === '/data/v1/accounts' || url.pathname === '/data/v1/cards') {
+        return authHeader(init) === 'Bearer expired-token'
+          ? json({ error: 'access_denied' }, 403)
+          : json({ results: url.pathname.endsWith('accounts') ? [fakeAccount()] : [] });
+      }
+      return bankAPI()(url);
+    });
+
+    await service.queueTransactionsWayBack();
+
+    // Both sync, the one that could not refresh with the list it had
+    assert.deepEqual(
+      sent().map((record) => record.messages[0].value.source.account_id).sort(),
+      ['acc-1', 'acc-old'],
+    );
+    const logged = errors.mock.calls.map((call) => String(call.arguments[0]));
+    assert.ok(logged.some((line) => line.includes('expired-connection')));
+    assert.ok(logged.some((line) => line.includes('access_denied')));
   });
 
   test('queueTransactionsForConnectionNameWayBack syncs 30 days for that connection', async () => {
