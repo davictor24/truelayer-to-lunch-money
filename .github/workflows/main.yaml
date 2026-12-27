@@ -15,6 +15,8 @@ jobs:
         run: npm ci
       - name: Lint
         run: npm run lint:check
+      - name: Test
+        run: CI=true npm test -- --watchAll=false
       - # Add support for more platforms with QEMU
         # Needed to run the container on a Raspberry Pi
         name: Set up QEMU
