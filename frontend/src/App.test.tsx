@@ -125,13 +125,42 @@ describe('loading connections', () => {
     expect(screen.getByText('No connections')).toBeInTheDocument();
   });
 
-  it('shows an error toast and the empty state when the API fails', async () => {
+  it('shows an error toast and a load error, not the empty state, when the API fails', async () => {
     handlers['GET /connections'] = () => mockResponse(500, { error: 'boom' });
     await renderApp(null);
 
     expect(await screen.findByText('An error occurred')).toBeInTheDocument();
     expect(screen.getByText('Failed to get connections')).toBeInTheDocument();
-    expect(screen.getByText('No connections')).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load connections")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    expect(screen.queryByText('No connections')).not.toBeInTheDocument();
+  });
+
+  it('loads the list again with Try again', async () => {
+    handlers['GET /connections'] = () => mockResponse(500);
+    const { user } = await renderApp(null);
+    await screen.findByText("Couldn't load connections");
+
+    serveConnections(fakeConnections());
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByText('Fake Current Account')).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load connections")).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    expect(callsTo('GET', '/connections')).toHaveLength(2);
+  });
+
+  it('keeps showing the load error when Try again fails too', async () => {
+    handlers['GET /connections'] = () => mockResponse(500);
+    const { user } = await renderApp(null);
+    await screen.findByText("Couldn't load connections");
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(callsTo('GET', '/connections')).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByText('Failed to get connections')).toHaveLength(2));
+    expect(screen.getByText("Couldn't load connections")).toBeInTheDocument();
+    expect(screen.queryByText('No connections')).not.toBeInTheDocument();
   });
 
   it('shows the network error message when the request cannot be made', async () => {
@@ -140,7 +169,8 @@ describe('loading connections', () => {
 
     expect(await screen.findByText('An error occurred')).toBeInTheDocument();
     expect(screen.getByText('Failed to fetch')).toBeInTheDocument();
-    expect(screen.getByText('No connections')).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load connections")).toBeInTheDocument();
+    expect(screen.queryByText('No connections')).not.toBeInTheDocument();
   });
 
   it('shows expiry details, including expired ones, when a connection is opened', async () => {
@@ -409,6 +439,8 @@ describe('refreshing after an action', () => {
     expect(await screen.findByText('Sync successful')).toBeInTheDocument();
     expect(await screen.findByText('Failed to get connections')).toBeInTheDocument();
     expect(screen.getByText('An error occurred')).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load connections")).toBeInTheDocument();
+    expect(screen.queryByText('Fake Current Account')).not.toBeInTheDocument();
     expect(callsTo('GET', '/connections')).toHaveLength(2);
   });
 });

@@ -31,6 +31,7 @@ export default function App() {
   const initialRef = useRef(null);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [newConnectionName, setNewConnectionName] = useState<string>('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const toast = useToast();
 
   const handleOpen = () => {
@@ -40,7 +41,13 @@ export default function App() {
 
   const getConnections = useCallback((showToast = false) => {
     const promise = async () => {
-      setConnections(await truelayerService.getConnections());
+      try {
+        setConnections(await truelayerService.getConnections());
+        setLoadFailed(false);
+      } catch (err) {
+        setLoadFailed(true);
+        throw err;
+      }
     };
 
     if (showToast) {
@@ -116,15 +123,23 @@ export default function App() {
             &nbsp;
             <IconButton aria-label="Sync all connections" size="lg" onClick={syncAll} icon={<FaSync />} />
           </Text>
-          {connections.length > 0
-            ? (
-              <Connections
-                connections={connections}
-                connect={connect}
-                disconnect={disconnect}
-                sync={sync}
-              />
-            ) : <Text align="center" fontSize="md">No connections</Text>}
+          {loadFailed && (
+            <Box textAlign="center">
+              <Text fontSize="md" mb={2}>Couldn&apos;t load connections</Text>
+              <Button onClick={() => getConnections(true)}>Try again</Button>
+            </Box>
+          )}
+          {!loadFailed && connections.length > 0 && (
+            <Connections
+              connections={connections}
+              connect={connect}
+              disconnect={disconnect}
+              sync={sync}
+            />
+          )}
+          {!loadFailed && connections.length === 0 && (
+            <Text align="center" fontSize="md">No connections</Text>
+          )}
         </Grid>
       </Box>
       {isOpen
