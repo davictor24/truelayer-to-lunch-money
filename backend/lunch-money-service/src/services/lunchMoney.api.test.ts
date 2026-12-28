@@ -32,7 +32,11 @@ describe('pending category', () => {
     assert.equal(await service.getPendingCategoryID(), 2);
     assert.equal(api.calls.length, 1);
     assert.deepEqual(api.calls[0], {
-      method: 'GET', path: '/v1/categories', headers: authOnly, body: undefined,
+      method: 'GET',
+      path: '/v1/categories',
+      query: new URLSearchParams(),
+      headers: authOnly,
+      body: undefined,
     });
   });
 
@@ -166,7 +170,11 @@ describe('createAsset and updateAssetBalance', () => {
     service.cacheAsset(DEFAULT_KEY, 31);
     await service.updateAssetBalance(31, '-45.1');
     assert.deepEqual(api.calls, [{
-      method: 'PUT', path: '/v1/assets/31', headers: authJson, body: { balance: '-45.1' },
+      method: 'PUT',
+      path: '/v1/assets/31',
+      query: new URLSearchParams(),
+      headers: authJson,
+      body: { balance: '-45.1' },
     }]);
   });
 

@@ -52,6 +52,19 @@ export interface Txn {
 export interface Message {
   source: Source;
   transactions: Txn[];
+  all_pending_since?: string;
+}
+
+// A transaction as the fake v2 API lists it
+export interface Row {
+  id: number;
+  manual_account_id: number;
+  date: string;
+  external_id: string | null;
+  is_split_parent?: boolean;
+  split_parent_id?: number | null;
+  is_group_parent?: boolean;
+  group_parent_id?: number | null;
 }
 
 export interface Asset {
@@ -99,6 +112,8 @@ export interface Internals {
   createAsset(asset: Asset): Promise<number>;
   updateAssetBalance(assetID: number, balance: string): Promise<void>;
   insertTransactions(transactions: LMTxns): Promise<void>;
+  listTransactions(assetID: number): Promise<Row[]>;
+  deleteTransactions(ids: number[]): Promise<void>;
   getKeyForAsset(asset: Asset): string;
   cachePendingCategoryID(): Promise<void>;
   cacheAssets(): Promise<void>;
@@ -187,6 +202,7 @@ export const textResponse = (
 export interface Call {
   method: string;
   path: string;
+  query: URLSearchParams;
   headers: Record<string, string>;
   body?: unknown;
 }
@@ -204,6 +220,8 @@ export class FakeLunchMoney {
   nextAssetID = 500;
 
   insertResponse: unknown = { ids: [1] };
+
+  rows: Row[] = [];
 
   calls: Call[] = [];
 
@@ -229,6 +247,7 @@ export class FakeLunchMoney {
     const call: Call = {
       method: init.method ?? 'GET',
       path: parsed.pathname,
+      query: parsed.searchParams,
       headers: { ...(init.headers as Record<string, string>) },
       body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
     };
@@ -267,6 +286,25 @@ export class FakeLunchMoney {
     }
     if (route === 'POST /v1/transactions') {
       return jsonResponse(this.insertResponse);
+    }
+    if (route === 'GET /v2/transactions') {
+      const account = Number(call.query.get('manual_account_id'));
+      const limit = Number(call.query.get('limit') ?? 1000);
+      const offset = Number(call.query.get('offset') ?? 0);
+      const matching = this.rows.filter((row) => row.manual_account_id === account);
+      return jsonResponse({
+        transactions: matching.slice(offset, offset + limit),
+        has_more: offset + limit < matching.length,
+      });
+    }
+    if (route === 'DELETE /v2/transactions') {
+      const { ids } = call.body as { ids: number[] };
+      const missing = ids.find((id) => !this.rows.some((row) => row.id === id));
+      if (missing !== undefined) {
+        return jsonResponse({ message: 'Not Found', errors: [{ errMsg: `No transaction ${missing}` }] }, 404);
+      }
+      this.rows = this.rows.filter((row) => !ids.includes(row.id));
+      return new Response(null, { status: 204 });
     }
     return jsonResponse({ error: 'not found' }, 404);
   }

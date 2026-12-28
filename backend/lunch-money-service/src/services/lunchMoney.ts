@@ -7,6 +7,9 @@ import UnprocessableMessageError from './unprocessableMessageError';
 const MAX_RETRIES = 8;
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 60000;
+const DELETE_BATCH_SIZE = 100;
+const LIST_PAGE_SIZE = 2000;
+const PENDING_SUFFIX = '-pending';
 
 const snippet = (body: string): string => body.replace(/\s+/g, ' ').trim().slice(0, 200);
 
@@ -16,7 +19,9 @@ type LunchMoneyCategoryID = number;
 
 interface Transactions {
   source: TransactionSource;
-  transactions: Transaction[]
+  transactions: Transaction[];
+  // Set on full syncs: the pending transactions are all of them since this time
+  all_pending_since?: string;
 }
 
 interface TransactionSource {
@@ -60,6 +65,17 @@ interface LunchMoneyTransactions {
   check_for_recurring: boolean;
   debit_as_negative: boolean;
   skip_balance_update: boolean;
+}
+
+// A transaction as the v2 API lists it, only the fields used here
+interface ListedTransaction {
+  id: number;
+  date: string;
+  external_id: string | null;
+  is_split_parent?: boolean;
+  split_parent_id?: number | null;
+  is_group_parent?: boolean;
+  group_parent_id?: number | null;
 }
 
 interface LunchMoneyTransaction {
@@ -183,6 +199,11 @@ export class LunchMoneyService {
         logger.info(`Successfully processed ${logSuffix}`);
       } else {
         logger.info(`No transactions to process for asset ${assetKey}`);
+      }
+
+      // 4. On a full sync, remove the pending transactions the bank no longer has
+      if (transactions.all_pending_since) {
+        await this.removeGonePendingTransactions(transactions, assetID, assetKey);
       }
     } catch (err) {
       if (err instanceof UnprocessableMessageError) {
@@ -312,6 +333,88 @@ export class LunchMoneyService {
       status: 'cleared',
       external_id: externalID,
     };
+  }
+
+  // Pending transactions are added as their own rows, and the bank sends the cleared one
+  // separately, often with a different ID. A full sync has every pending transaction since
+  // all_pending_since, so a pending row that is not among them has gone and is removed.
+  // Rows dated on that first day are left for the next night, as the bank may count that
+  // day differently. Failing here never stops the sync: it is tried again the next night.
+  private async removeGonePendingTransactions(
+    transactions: Transactions,
+    assetID: LunchMoneyAssetID,
+    assetKey: LunchMoneyAssetKey,
+  ): Promise<void> {
+    const since = dayjs(transactions.all_pending_since);
+    if (!since.isValid()) {
+      logger.warn(`Not removing pending transactions for asset ${assetKey}: bad all_pending_since`);
+      return;
+    }
+    const firstDay = since.format('YYYY-MM-DD');
+    const stillPending = new Set(transactions.transactions
+      .filter((transaction) => transaction.status === 'pending')
+      .map((transaction) => this.transformTransaction(transaction, assetID).external_id)
+      .filter((externalID): externalID is string => Boolean(externalID)));
+    try {
+      const rows = await this.listTransactions(assetID);
+      const gone = rows.filter((row) => row.external_id
+        && row.external_id.endsWith(PENDING_SUFFIX)
+        && !stillPending.has(row.external_id)
+        && row.date !== firstDay
+        && !row.is_split_parent && !row.split_parent_id
+        && !row.is_group_parent && !row.group_parent_id);
+      if (gone.length === 0) {
+        return;
+      }
+      const count = `${gone.length} pending transaction${gone.length === 1 ? '' : 's'}`;
+      if (config.lunchMoney.pendingCleanupDryRun) {
+        const examples = gone.slice(0, 5).map((row) => `${row.id} ${row.date} ${row.external_id}`);
+        logger.info(`Dry run: would remove ${count} for asset ${assetKey}: ${examples.join(', ')}`);
+        return;
+      }
+      for (let i = 0; i < gone.length; i += DELETE_BATCH_SIZE) {
+        const ids = gone.slice(i, i + DELETE_BATCH_SIZE).map((row) => row.id);
+        // eslint-disable-next-line no-await-in-loop
+        await this.deleteTransactions(ids);
+      }
+      logger.info(`Removed ${count} that have gone from asset ${assetKey}`);
+    } catch (err) {
+      logger.error(`Could not remove gone pending transactions for asset ${assetKey}: `
+        + `${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  private async listTransactions(assetID: LunchMoneyAssetID): Promise<ListedTransaction[]> {
+    const rows: ListedTransaction[] = [];
+    for (let offset = 0; ; offset += LIST_PAGE_SIZE) {
+      const query = new URLSearchParams({
+        manual_account_id: String(assetID),
+        start_date: '2000-01-01',
+        end_date: dayjs().add(1, 'year').format('YYYY-MM-DD'),
+        limit: String(LIST_PAGE_SIZE),
+        offset: String(offset),
+      });
+      // eslint-disable-next-line no-await-in-loop
+      const page = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/transactions?${query}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${config.lunchMoney.accessToken}` },
+      }, `listing transactions for asset ${this.getAssetKey(assetID)}`);
+      rows.push(...(page.transactions ?? []));
+      if (!page.has_more) {
+        return rows;
+      }
+    }
+  }
+
+  private async deleteTransactions(ids: number[]): Promise<void> {
+    await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/transactions`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${config.lunchMoney.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ids }),
+    }, `removing ${ids.length} transactions`);
   }
 
   private shouldSkipDuplicates(transaction: LunchMoneyTransaction): boolean {
