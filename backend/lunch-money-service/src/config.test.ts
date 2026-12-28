@@ -19,7 +19,7 @@ test('defaults when nothing is set', () => {
   assert.deepEqual(loadConfig({}), {
     logLevel: 'info',
     port: 8081,
-    lunchMoney: { apiOrigin: 'https://dev.lunchmoney.app', pendingCleanupDryRun: false },
+    lunchMoney: { apiOrigin: 'https://api.lunchmoney.dev', pendingCleanupDryRun: false },
     kafka: { brokers: ['kafka:9092'], topics: { transactions: 'transactions' } },
   });
 });

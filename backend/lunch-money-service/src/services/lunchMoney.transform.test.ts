@@ -25,15 +25,15 @@ describe('transformTransactionSource', () => {
   typeCases.forEach(([type, subType, typeName, subtypeName]) => {
     test(`${type}/${subType} maps to ${typeName}/${subtypeName}`, () => {
       const asset = service.transformTransactionSource(source({ type, sub_type: subType }));
-      assert.equal(asset.type_name, typeName);
-      assert.equal(asset.subtype_name, subtypeName);
+      assert.equal(asset.type, typeName);
+      assert.equal(asset.subtype, subtypeName);
     });
   });
 
   test('type and subtype are mapped independently', () => {
     const asset = service.transformTransactionSource(source({ type: 'CARD', sub_type: 'SAVINGS' }));
-    assert.equal(asset.type_name, 'credit');
-    assert.equal(asset.subtype_name, 'savings');
+    assert.equal(asset.type, 'credit');
+    assert.equal(asset.subtype, 'savings');
   });
 
   ['LOAN', 'MORTGAGE', '', 'accounts'].forEach((type) => {
@@ -57,8 +57,8 @@ describe('transformTransactionSource', () => {
   test('copies name, display name, institution and lowercases currency', () => {
     const asset = service.transformTransactionSource(source({ balance: 12.34 }));
     assert.deepEqual(asset, {
-      type_name: 'cash',
-      subtype_name: 'checking',
+      type: 'cash',
+      subtype: 'checking',
       name: 'Everyday Account',
       display_name: 'Everyday Account',
       balance: '12.34',
@@ -113,27 +113,27 @@ describe('getKeyForAsset', () => {
 
 describe('transformTransaction', () => {
   test('a cleared transaction keeps description, id and has no category', () => {
-    assert.deepEqual(service.transformTransaction(txn(), 7), {
+    assert.deepEqual(service.transformTransaction(txn(), 7, true), {
       date: '2024-05-10',
-      amount: -3.5,
+      amount: 3.5,
       category_id: undefined,
       payee: 'COFFEE SHOP',
       currency: 'gbp',
-      asset_id: 7,
-      status: 'cleared',
+      manual_account_id: 7,
+      status: 'reviewed',
       external_id: 'fake-txn-1',
     });
   });
 
   test('a pending transaction gets the pending category, payee and id suffix', () => {
-    assert.deepEqual(service.transformTransaction(txn({ status: 'pending' }), 7), {
+    assert.deepEqual(service.transformTransaction(txn({ status: 'pending' }), 7, true), {
       date: '2024-05-10',
-      amount: -3.5,
+      amount: 3.5,
       category_id: 42,
       payee: 'COFFEE SHOP - Pending',
       currency: 'gbp',
-      asset_id: 7,
-      status: 'cleared',
+      manual_account_id: 7,
+      status: 'reviewed',
       external_id: 'fake-txn-1-pending',
     });
   });
@@ -142,6 +142,7 @@ describe('transformTransaction', () => {
     const result = service.transformTransaction(
       txn({ status: 'pending', normalised_provider_transaction_id: undefined }),
       7,
+      true,
     );
     assert.equal(result.external_id, undefined);
     assert.equal(result.payee, 'COFFEE SHOP - Pending');
@@ -151,6 +152,7 @@ describe('transformTransaction', () => {
     const result = service.transformTransaction(
       txn({ normalised_provider_transaction_id: undefined }),
       7,
+      true,
     );
     assert.equal(result.external_id, undefined);
   });
@@ -159,6 +161,7 @@ describe('transformTransaction', () => {
     const result = service.transformTransaction(
       txn({ status: 'pending', normalised_provider_transaction_id: '' }),
       7,
+      true,
     );
     assert.equal(result.external_id, '');
   });
@@ -173,22 +176,27 @@ describe('transformTransaction', () => {
   ];
   dateCases.forEach(([timestamp, date]) => {
     test(`timestamp ${timestamp} is dated ${date} in local time`, () => {
-      assert.equal(service.transformTransaction(txn({ timestamp }), 7).date, date);
+      assert.equal(service.transformTransaction(txn({ timestamp }), 7, true).date, date);
     });
   });
 
-  test('amount is passed through unchanged, including sign', () => {
-    assert.equal(service.transformTransaction(txn({ amount: 1250.01 }), 7).amount, 1250.01);
-    assert.equal(service.transformTransaction(txn({ amount: -0.01 }), 7).amount, -0.01);
+  test('an account amount is flipped, as Lunch Money counts money out as positive', () => {
+    assert.equal(service.transformTransaction(txn({ amount: 1250.01 }), 7, true).amount, -1250.01);
+    assert.equal(service.transformTransaction(txn({ amount: -0.01 }), 7, true).amount, 0.01);
+  });
+
+  test('a card amount is kept, as cards already send purchases as positive', () => {
+    assert.equal(service.transformTransaction(txn({ amount: 20 }), 7, false).amount, 20);
+    assert.equal(service.transformTransaction(txn({ amount: -5.5 }), 7, false).amount, -5.5);
   });
 
   test('uses the transaction currency, not the asset one', () => {
-    assert.equal(service.transformTransaction(txn({ currency: 'USD' }), 7).currency, 'usd');
+    assert.equal(service.transformTransaction(txn({ currency: 'USD' }), 7, true).currency, 'usd');
   });
 });
 
 describe('shouldSkipDuplicates', () => {
-  const base = service.transformTransaction(txn(), 7);
+  const base = service.transformTransaction(txn(), 7, true);
 
   test('false when there is an external id', () => {
     assert.equal(service.shouldSkipDuplicates(base), false);
@@ -221,21 +229,19 @@ describe('transformTransactions', () => {
     );
   });
 
-  test('cleared transactions apply rules and check for recurring', () => {
+  test('cleared transactions apply rules', () => {
     const [first, second] = service.transformTransactions(message, 7, true);
     [first, second].forEach((r) => {
       assert.equal(r.apply_rules, true);
-      assert.equal(r.check_for_recurring, true);
       assert.equal(r.skip_balance_update, true);
       assert.equal(r.transactions[0].category_id, undefined);
     });
   });
 
-  test('pending transactions skip rules and recurring checks', () => {
+  test('pending transactions skip rules', () => {
     const [, , third, fourth] = service.transformTransactions(message, 7, true);
     [third, fourth].forEach((r) => {
       assert.equal(r.apply_rules, false);
-      assert.equal(r.check_for_recurring, false);
       assert.equal(r.skip_balance_update, true);
       assert.equal(r.transactions[0].category_id, 42);
     });
@@ -248,21 +254,27 @@ describe('transformTransactions', () => {
     );
   });
 
-  test('debits are negative for cash assets', () => {
+  test('amounts are flipped for cash assets', () => {
     service.transformTransactions(message, 7, true).forEach((r) => {
-      assert.equal(r.debit_as_negative, true);
+      assert.equal(r.transactions[0].amount, 3.5);
     });
   });
 
-  test('debits are positive for credit assets', () => {
+  test('amounts are kept for credit assets', () => {
     service.transformTransactions(message, 7, false).forEach((r) => {
-      assert.equal(r.debit_as_negative, false);
+      assert.equal(r.transactions[0].amount, -3.5);
+    });
+  });
+
+  test('every transaction is marked reviewed', () => {
+    service.transformTransactions(message, 7, true).forEach((r) => {
+      assert.equal(r.transactions[0].status, 'reviewed');
     });
   });
 
   test('every transaction carries the asset id', () => {
     service.transformTransactions(message, 7, true).forEach((r) => {
-      assert.equal(r.transactions[0].asset_id, 7);
+      assert.equal(r.transactions[0].manual_account_id, 7);
     });
   });
 

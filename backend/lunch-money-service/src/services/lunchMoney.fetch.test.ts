@@ -7,7 +7,7 @@ import {
   API_ORIGIN, createService, fakeSetTimeout, jsonResponse, textResponse,
 } from './lunchMoney.fakes';
 
-const URL_UNDER_TEST = `${API_ORIGIN}/v1/assets`;
+const URL_UNDER_TEST = `${API_ORIGIN}/v2/manual_accounts`;
 const OPTIONS: RequestInit = { method: 'GET', headers: { Authorization: 'Bearer fake' } };
 
 const { internals: service } = createService();

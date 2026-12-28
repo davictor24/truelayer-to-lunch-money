@@ -68,8 +68,8 @@ export interface Row {
 }
 
 export interface Asset {
-  type_name: string;
-  subtype_name: string;
+  type: string;
+  subtype: string;
   name: string;
   display_name?: string;
   balance?: string;
@@ -83,8 +83,8 @@ export interface LMTxn {
   category_id?: number;
   payee: string;
   currency: string;
-  asset_id: number;
-  status: 'cleared' | 'uncleared';
+  manual_account_id: number;
+  status: 'reviewed' | 'unreviewed';
   external_id?: string;
 }
 
@@ -92,8 +92,6 @@ export interface LMTxns {
   transactions: LMTxn[];
   apply_rules: boolean;
   skip_duplicates: boolean;
-  check_for_recurring: boolean;
-  debit_as_negative: boolean;
   skip_balance_update: boolean;
 }
 
@@ -105,7 +103,7 @@ export interface Internals {
   processTransactions(transactions: Message): Promise<void>;
   transformTransactionSource(source: Source): Asset;
   transformTransactions(transactions: Message, assetID: number, isCashAsset: boolean): LMTxns[];
-  transformTransaction(transaction: Txn, assetID: number): LMTxn;
+  transformTransaction(transaction: Txn, assetID: number, isCashAsset: boolean): LMTxn;
   shouldSkipDuplicates(transaction: LMTxn): boolean;
   getPendingCategoryID(): Promise<number>;
   getAssets(): Promise<(Asset & { id: number })[]>;
@@ -209,7 +207,7 @@ export interface Call {
 
 type Override = (call: Call) => Response | Promise<Response> | undefined;
 
-// An in-memory stand-in for the parts of the Lunch Money v1 API the service uses.
+// An in-memory stand-in for the parts of the Lunch Money v2 API the service uses.
 export class FakeLunchMoney {
   categories: { id: number; name: string }[] = [];
 
@@ -219,7 +217,7 @@ export class FakeLunchMoney {
 
   nextAssetID = 500;
 
-  insertResponse: unknown = { ids: [1] };
+  insertResponse: unknown = { transactions: [{ id: 1 }], skipped_duplicates: [] };
 
   rows: Row[] = [];
 
@@ -261,31 +259,31 @@ export class FakeLunchMoney {
     }
 
     const route = `${call.method} ${call.path}`;
-    if (route === 'GET /v1/categories') {
+    if (route === 'GET /v2/categories') {
       return jsonResponse({ categories: this.categories });
     }
-    if (route === 'POST /v1/categories') {
+    if (route === 'POST /v2/categories') {
       const id = this.nextCategoryID;
       this.nextCategoryID += 1;
       this.categories.push({ id, name: (call.body as { name: string }).name });
-      return jsonResponse({ category_id: id });
+      return jsonResponse({ id, name: (call.body as { name: string }).name }, 201);
     }
-    if (route === 'GET /v1/assets') {
-      return jsonResponse({ assets: this.assets });
+    if (route === 'GET /v2/manual_accounts') {
+      return jsonResponse({ manual_accounts: this.assets });
     }
-    if (route === 'POST /v1/assets') {
+    if (route === 'POST /v2/manual_accounts') {
       const id = this.nextAssetID;
       this.nextAssetID += 1;
       this.assets.push({ ...(call.body as Asset), id });
-      return jsonResponse({ id });
+      return jsonResponse({ ...(call.body as Asset), id }, 201);
     }
-    const assetMatch = /^\/v1\/assets\/(\d+)$/.exec(call.path);
+    const assetMatch = /^\/v2\/manual_accounts\/(\d+)$/.exec(call.path);
     if (call.method === 'PUT' && assetMatch) {
       const id = Number(assetMatch[1]);
       return jsonResponse({ id, ...(call.body as object) });
     }
-    if (route === 'POST /v1/transactions') {
-      return jsonResponse(this.insertResponse);
+    if (route === 'POST /v2/transactions') {
+      return jsonResponse(this.insertResponse, 201);
     }
     if (route === 'GET /v2/transactions') {
       const account = Number(call.query.get('manual_account_id'));
@@ -339,8 +337,8 @@ export const DEFAULT_KEY = 'Test Bank|Everyday Account|cash|checking|gbp';
 
 export const lmAsset = (id: number, overrides: Partial<Asset> = {}): Asset & { id: number } => ({
   id,
-  type_name: 'cash',
-  subtype_name: 'checking',
+  type: 'cash',
+  subtype: 'checking',
   name: 'Everyday Account',
   display_name: 'Everyday Account',
   balance: '10.0000',

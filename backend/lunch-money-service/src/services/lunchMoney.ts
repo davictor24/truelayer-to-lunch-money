@@ -48,9 +48,10 @@ interface Transaction {
   merchant_name?: string;
 }
 
+// A Lunch Money manual account
 interface LunchMoneyAsset {
-  type_name: string;
-  subtype_name: string;
+  type: string;
+  subtype: string;
   name: string;
   display_name?: string;
   balance?: string;
@@ -62,8 +63,6 @@ interface LunchMoneyTransactions {
   transactions: LunchMoneyTransaction[];
   apply_rules: boolean;
   skip_duplicates: boolean;
-  check_for_recurring: boolean;
-  debit_as_negative: boolean;
   skip_balance_update: boolean;
 }
 
@@ -84,8 +83,8 @@ interface LunchMoneyTransaction {
   category_id?: LunchMoneyCategoryID;
   payee: string;
   currency: string;
-  asset_id: number;
-  status: 'cleared' | 'uncleared';
+  manual_account_id: number;
+  status: 'reviewed' | 'unreviewed';
   external_id?: string;
 }
 
@@ -189,7 +188,7 @@ export class LunchMoneyService {
         const transformedTransactions = this.transformTransactions(
           transactions,
           assetID,
-          asset.type_name === 'cash',
+          asset.type === 'cash',
         );
         // One at a time, in order, stopping at the first failure
         for (let i = 0; i < transformedTransactions.length; i += 1) {
@@ -243,8 +242,8 @@ export class LunchMoneyService {
     }
 
     return {
-      type_name: typeName,
-      subtype_name: subtypeName,
+      type: typeName,
+      subtype: subtypeName,
       name: source.name,
       display_name: source.name,
       balance: typeof source.balance === 'number' && !Number.isNaN(source.balance)
@@ -265,7 +264,7 @@ export class LunchMoneyService {
     const clearedTransactions: LunchMoneyTransaction[] = [];
     const pendingTransactions: LunchMoneyTransaction[] = [];
     transactions.transactions.forEach((transaction) => {
-      const transformedTransaction = this.transformTransaction(transaction, assetID);
+      const transformedTransaction = this.transformTransaction(transaction, assetID, isCashAsset);
       if (transaction.status === 'cleared') {
         clearedTransactions.push(transformedTransaction);
       } else {
@@ -288,24 +287,23 @@ export class LunchMoneyService {
       transactions: [transaction],
       apply_rules: true,
       skip_duplicates: this.shouldSkipDuplicates(transaction),
-      check_for_recurring: true,
-      debit_as_negative: isCashAsset,
       skip_balance_update: true,
     }));
     pendingTransactions.forEach((transaction) => transformedTransactions.push({
       transactions: [transaction],
       apply_rules: false,
       skip_duplicates: this.shouldSkipDuplicates(transaction),
-      check_for_recurring: false,
-      debit_as_negative: isCashAsset,
       skip_balance_update: true,
     }));
     return transformedTransactions;
   }
 
+  // Lunch Money counts a positive amount as money going out. Banks send money out of an
+  // account as negative, so account amounts are flipped. Cards already send purchases as positive.
   private transformTransaction(
     transaction: Transaction,
     assetID: LunchMoneyAssetID,
+    isCashAsset: boolean,
   ): LunchMoneyTransaction {
     let categoryID;
     let payee = transaction.description;
@@ -325,12 +323,12 @@ export class LunchMoneyService {
       // so we always send the correct date
       // (assuming this server is running in the account owner's timezone).
       date: dayjs(transaction.timestamp).format('YYYY-MM-DD'),
-      amount: transaction.amount,
+      amount: isCashAsset ? -transaction.amount : transaction.amount,
       category_id: categoryID,
       payee,
       currency: transaction.currency.toLowerCase(),
-      asset_id: assetID,
-      status: 'cleared',
+      manual_account_id: assetID,
+      status: 'reviewed',
       external_id: externalID,
     };
   }
@@ -353,7 +351,7 @@ export class LunchMoneyService {
     const firstDay = since.format('YYYY-MM-DD');
     const stillPending = new Set(transactions.transactions
       .filter((transaction) => transaction.status === 'pending')
-      .map((transaction) => this.transformTransaction(transaction, assetID).external_id)
+      .map((transaction) => this.transformTransaction(transaction, assetID, false).external_id)
       .filter((externalID): externalID is string => Boolean(externalID)));
     try {
       const rows = await this.listTransactions(assetID);
@@ -423,7 +421,7 @@ export class LunchMoneyService {
     // Most sources should provide external IDs, so we want to know if any doesn't
     // and we end up skipping duplicates
     if (shouldSkip) {
-      logger.warn(`Will skip duplicates for transaction for ${this.getAssetKey(transaction.asset_id)}`);
+      logger.warn(`Will skip duplicates for transaction for ${this.getAssetKey(transaction.manual_account_id)}`);
     }
     return shouldSkip;
   }
@@ -432,7 +430,7 @@ export class LunchMoneyService {
     const getCategoriesRequestHeaders = {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
     };
-    const { categories } = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/categories`, {
+    const { categories } = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/categories?format=flattened`, {
       method: 'GET',
       headers: getCategoriesRequestHeaders,
     }, 'fetching categories');
@@ -454,20 +452,20 @@ export class LunchMoneyService {
       exclude_from_budget: true,
       exclude_from_totals: true,
     };
-    const created = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/categories`, {
+    const created = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/categories`, {
       method: 'POST',
       headers: createCategoriesRequestHeaders,
       body: JSON.stringify(createCategoriesRequestBody),
     }, 'creating pending category');
     logger.info('Created pending category');
-    return created.category_id;
+    return created.id;
   }
 
   private async getAssets(): Promise<(LunchMoneyAsset & { id: LunchMoneyAssetID })[]> {
     const requestHeaders = {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
     };
-    const { assets } = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/assets`, {
+    const { manual_accounts: assets } = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/manual_accounts`, {
       method: 'GET',
       headers: requestHeaders,
     }, 'fetching assets');
@@ -486,7 +484,7 @@ export class LunchMoneyService {
       ...asset,
       balance: asset.balance ?? '0',
     };
-    const created = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/assets`, {
+    const created = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/manual_accounts`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(requestBody),
@@ -501,7 +499,7 @@ export class LunchMoneyService {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
       'Content-Type': 'application/json',
     };
-    await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/assets/${assetID}`, {
+    await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/manual_accounts/${assetID}`, {
       method: 'PUT',
       headers: requestHeaders,
       body: JSON.stringify({ balance }),
@@ -518,19 +516,16 @@ export class LunchMoneyService {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
       'Content-Type': 'application/json',
     };
-    const body = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v1/transactions`, {
+    // A transaction whose external_id is already in the account is skipped, not an error
+    await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/transactions`, {
       method: 'POST',
       headers: requestHeaders,
       body: JSON.stringify(transactions),
     }, 'inserting transactions');
-    // Lunch Money can return 200 with an { error } field for a rejected transaction.
-    if (body && body.error) {
-      throw new Error(`An error occurred when inserting transactions\n${JSON.stringify(body)}`);
-    }
   }
 
   private getKeyForAsset(asset: LunchMoneyAsset): LunchMoneyAssetKey {
-    return `${asset.institution_name}|${asset.name}|${asset.type_name}|${asset.subtype_name}|${asset.currency}`;
+    return `${asset.institution_name}|${asset.name}|${asset.type}|${asset.subtype}|${asset.currency}`;
   }
 
   private async cachePendingCategoryID(): Promise<void> {

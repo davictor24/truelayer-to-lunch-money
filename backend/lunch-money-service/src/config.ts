@@ -3,7 +3,7 @@ export default {
   port: process.env.PORT ?? 8081,
   lunchMoney: {
     accessToken: process.env.LUNCH_MONEY_ACCESS_TOKEN,
-    apiOrigin: process.env.LUNCH_MONEY_API_ORIGIN ?? 'https://dev.lunchmoney.app',
+    apiOrigin: process.env.LUNCH_MONEY_API_ORIGIN ?? 'https://api.lunchmoney.dev',
     // Log the pending transactions that would be removed, without removing them
     pendingCleanupDryRun: process.env.PENDING_CLEANUP_DRY_RUN === 'true',
   },

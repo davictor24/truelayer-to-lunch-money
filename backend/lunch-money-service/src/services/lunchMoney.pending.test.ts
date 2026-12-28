@@ -84,8 +84,8 @@ describe('removing pending transactions that have gone', () => {
       all_pending_since: SINCE,
     });
     assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
-      `PUT /v1/assets/${ASSET}`,
-      'POST /v1/transactions',
+      `PUT /v2/manual_accounts/${ASSET}`,
+      'POST /v2/transactions',
       'GET /v2/transactions',
       'DELETE /v2/transactions',
     ]);
@@ -170,7 +170,7 @@ describe('removing pending transactions that have gone', () => {
     await service.processTransactions({
       source: source({ balance: 1 }), transactions: [txn()], all_pending_since: SINCE,
     });
-    assert.equal(api.callsTo('POST', '/v1/transactions').length, 1);
+    assert.equal(api.callsTo('POST', '/v2/transactions').length, 1);
     assert.ok(error.mock.calls.some((c) => String(c.arguments[0])
       .startsWith('Could not remove gone pending transactions')));
   });

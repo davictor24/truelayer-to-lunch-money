@@ -114,7 +114,7 @@ describe('start', () => {
   });
 
   test('does not connect to Kafka if caching fails', async () => {
-    api.overrides.push((c) => (c.path === '/v1/assets'
+    api.overrides.push((c) => (c.path === '/v2/manual_accounts'
       ? new Response('denied', { status: 401 })
       : undefined));
     const { internals, consumer } = createService();
@@ -148,8 +148,8 @@ describe('eachMessage', () => {
     };
     await deliver(consumer, payload(Buffer.from(JSON.stringify(message))));
     assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
-      'PUT /v1/assets/7',
-      'POST /v1/transactions',
+      'PUT /v2/manual_accounts/7',
+      'POST /v2/transactions',
     ]);
     const body = api.calls[1].body as { transactions: { category_id: number }[] };
     assert.equal(body.transactions[0].category_id, 42);
