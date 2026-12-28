@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { Account } from '../schemas/account';
 import type { Card } from '../schemas/card';
 
@@ -11,6 +12,9 @@ import type { Card } from '../schemas/card';
 // fetched again, each account is matched to its previous version by something that doesn't
 // change and inherits that name. TrueLayer's account_id can change on reconnection (e.g.
 // Monzo), so it is only the first thing tried.
+//
+// Each account also gets a Lunch Money ID of our own the first time it is seen, carried over
+// the same way. The Lunch Money account is found by it, so renaming either side is fine.
 
 type Source = Account | Card;
 
@@ -37,7 +41,11 @@ export function lunchMoneyName(source: Source): string {
   return source.lunch_money_name || source.display_name;
 }
 
-export function keepLunchMoneyNames<T extends Source>(previous: T[], current: T[]): T[] {
+export function keepLunchMoneyNames<T extends Source>(
+  previous: T[],
+  current: T[],
+  newID: () => string = randomUUID,
+): T[] {
   const unmatched = [...previous];
   const take = (test: (old: T) => boolean): T | undefined => {
     const i = unmatched.findIndex(test);
@@ -63,6 +71,10 @@ export function keepLunchMoneyNames<T extends Source>(previous: T[], current: T[
   });
   return current.map((source) => {
     const old = matches.get(source);
-    return { ...source, lunch_money_name: old ? lunchMoneyName(old) : source.display_name };
+    return {
+      ...source,
+      lunch_money_name: old ? lunchMoneyName(old) : source.display_name,
+      lunch_money_id: old?.lunch_money_id || newID(),
+    };
   });
 }

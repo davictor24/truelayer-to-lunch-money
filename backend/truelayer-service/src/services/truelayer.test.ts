@@ -870,6 +870,33 @@ describe('queueTransactions', () => {
     assert.equal(sent()[0].messages[0].key, 'test-connection|Main Account|account|TRANSACTION|GBP');
   });
 
+  test('sources carry their Lunch Money ID when they have one', async () => {
+    const { service, sent } = setup();
+    const connection = await fakeConnection({
+      accounts: [
+        fakeAccount({ lunch_money_id: 'fake-lm-id' }),
+        fakeAccount({ account_id: 'acc-2', display_name: 'Savings' }),
+      ],
+      cards: [],
+    });
+    mock.method(ConnectionModel, 'find', () => query([connection]));
+    mockFetch(bankAPI({
+      cleared: {
+        'acc-1': [{ description: 'Pay', amount: 10 }],
+        'acc-2': [{ description: 'Interest', amount: 1 }],
+      },
+    }));
+
+    await service.queueTransactions();
+
+    const byAccount = Object.fromEntries(sent().map((record) => [
+      record.messages[0].value.source.account_id,
+      record.messages[0].value.source,
+    ]));
+    assert.equal(byAccount['acc-1'].lunch_money_id, 'fake-lm-id');
+    assert.equal('lunch_money_id' in byAccount['acc-2'], false);
+  });
+
   test('fails when a connection cannot be synced', async () => {
     const { service } = setup();
     const connection = await fakeConnection();
@@ -1091,6 +1118,25 @@ describe('updateTransactionSources', () => {
     assert.deepEqual(filter, { connection_name: 'test-connection' });
     assert.deepEqual(change.accounts.map((a) => [a.account_id, a.lunch_money_name]), [['acc-2', 'Savings']]);
     assert.deepEqual(change.cards.map((c) => [c.account_id, c.lunch_money_name]), [['card-9', 'Old Card Name']]);
+  });
+
+  test('saves a Lunch Money ID for each account, keeping the ones already saved', async () => {
+    const { internal, update } = setup();
+    const savedCard = fakeCard({ lunch_money_id: 'saved-card-id' });
+    const connection = await fakeConnection({
+      accounts: [],
+      cards: [{ ...savedCard, toObject: () => savedCard } as typeof savedCard],
+    });
+    mockFetch((url) => (url.pathname === '/data/v1/accounts'
+      ? json({ results: [fakeAccount({ account_id: 'acc-2' })] })
+      : json({ results: [fakeCard({ account_id: 'card-9' })] })));
+
+    await internal.updateTransactionSources(connection);
+
+    const [, change] = update.mock.calls[0].arguments as unknown as
+      [object, Pick<Connection, 'accounts' | 'cards'>];
+    assert.match(change.accounts[0].lunch_money_id ?? '', /^[0-9a-f-]{36}$/);
+    assert.equal(change.cards[0].lunch_money_id, 'saved-card-id');
   });
 
   test('saves nothing when the accounts cannot be fetched', async () => {

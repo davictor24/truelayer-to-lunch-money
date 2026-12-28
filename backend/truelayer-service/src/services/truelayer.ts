@@ -37,6 +37,9 @@ interface Transactions {
 interface TransactionSource {
   account_id: string;
   name: string;
+  // Finds its Lunch Money account. Missing for accounts saved before it existed,
+  // until the next refresh of the account list.
+  lunch_money_id?: string;
   connection_name: string;
   type: 'account' | 'card';
   sub_type: string;
@@ -463,6 +466,7 @@ export class TruelayerService {
       sources.push({
         account_id: account.account_id,
         name: lunchMoneyName(account),
+        ...(account.lunch_money_id ? { lunch_money_id: account.lunch_money_id } : {}),
         connection_name: name,
         type: 'account',
         sub_type: account.account_type,
@@ -474,6 +478,7 @@ export class TruelayerService {
       sources.push({
         account_id: card.account_id,
         name: lunchMoneyName(card),
+        ...(card.lunch_money_id ? { lunch_money_id: card.lunch_money_id } : {}),
         connection_name: name,
         type: 'card',
         sub_type: card.card_type,
