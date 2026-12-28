@@ -34,6 +34,7 @@ export interface Source {
   provider: string;
   balance?: number;
   currency: string;
+  lunch_money_id?: string;
 }
 
 export interface Txn {
@@ -75,6 +76,7 @@ export interface Asset {
   balance?: string;
   currency: string;
   institution_name: string;
+  external_id?: string | null;
 }
 
 export interface LMTxn {
@@ -95,29 +97,31 @@ export interface LMTxns {
   skip_balance_update: boolean;
 }
 
+export interface Target {
+  id: number;
+  key: string;
+  isCash: boolean;
+  pendingCategoryID?: number;
+}
+
 // The private surface of LunchMoneyService, so tests can call it without `any`.
 export interface Internals {
-  cachedPendingCategoryID: number;
   start(): Promise<void>;
   isHealthy(): boolean;
   processTransactions(transactions: Message): Promise<void>;
   transformTransactionSource(source: Source): Asset;
-  transformTransactions(transactions: Message, assetID: number, isCashAsset: boolean): LMTxns[];
-  transformTransaction(transaction: Txn, assetID: number, isCashAsset: boolean): LMTxn;
-  shouldSkipDuplicates(transaction: LMTxn): boolean;
+  transformTransactions(transactions: Message, target: Target): LMTxns[];
+  transformTransaction(transaction: Txn, target: Target): LMTxn;
+  shouldSkipDuplicates(transaction: LMTxn, target: Target): boolean;
   getPendingCategoryID(): Promise<number>;
   getAssets(): Promise<(Asset & { id: number })[]>;
+  findAsset(asset: Asset, assetKey: string): Promise<(Asset & { id: number }) | undefined>;
   createAsset(asset: Asset): Promise<number>;
-  updateAssetBalance(assetID: number, balance: string): Promise<void>;
+  updateAssetBalance(assetID: number, balance: string, assetKey: string): Promise<void>;
   insertTransactions(transactions: LMTxns): Promise<void>;
-  listTransactions(assetID: number): Promise<Row[]>;
+  listTransactions(target: Target): Promise<Row[]>;
   deleteTransactions(ids: number[]): Promise<void>;
   getKeyForAsset(asset: Asset): string;
-  cachePendingCategoryID(): Promise<void>;
-  cacheAssets(): Promise<void>;
-  cacheAsset(assetKey: string, assetID: number): void;
-  getAssetID(assetKey: string): number | undefined;
-  getAssetKey(assetID: number): string | undefined;
   fetchJson(url: string, options: RequestInit, what: string): Promise<unknown>;
 }
 
@@ -345,4 +349,9 @@ export const lmAsset = (id: number, overrides: Partial<Asset> = {}): Asset & { i
   currency: 'gbp',
   institution_name: 'Test Bank',
   ...overrides,
+});
+
+// The account a message for source() goes to, with the Pending category at 42
+export const target = (id = 7, isCash = true): Target => ({
+  id, key: DEFAULT_KEY, isCash, pendingCategoryID: 42,
 });

@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import config from '../config';
 import logger from '../utils/logger';
 import {
-  ACCESS_TOKEN, DEFAULT_KEY, FakeLunchMoney, Internals, Row,
-  createService, jsonResponse, lmAsset, source, txn,
+  ACCESS_TOKEN, FakeLunchMoney, Internals, Row,
+  createService, jsonResponse, lmAsset, source, target, txn,
 } from './lunchMoney.fakes';
 
 process.env.TZ = 'Europe/London';
@@ -32,8 +32,8 @@ const deletes = () => api.callsTo('DELETE', '/v2/transactions');
 beforeEach(() => {
   api = new FakeLunchMoney();
   service = createService().internals;
-  service.cachedPendingCategoryID = 42;
-  service.cacheAsset(DEFAULT_KEY, ASSET);
+  api.categories = [{ id: 42, name: 'Pending' }];
+  api.assets = [lmAsset(ASSET)];
   config.lunchMoney.pendingCleanupDryRun = false;
 });
 
@@ -84,6 +84,7 @@ describe('removing pending transactions that have gone', () => {
       all_pending_since: SINCE,
     });
     assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
+      'GET /v2/manual_accounts',
       `PUT /v2/manual_accounts/${ASSET}`,
       'POST /v2/transactions',
       'GET /v2/transactions',
@@ -139,7 +140,7 @@ describe('removing pending transactions that have gone', () => {
   test('reads every page of the account', async () => {
     api.rows = Array.from({ length: 4500 }, (_, i) => row('2024-05-08', `kept${i}`));
     api.rows.push(row('2024-05-08', 'gone-pending'));
-    const listed = await service.listTransactions(ASSET);
+    const listed = await service.listTransactions(target(ASSET));
     assert.equal(listed.length, 4501);
     assert.deepEqual(
       api.callsTo('GET', '/v2/transactions').map((c) => c.query.get('offset')),
@@ -188,7 +189,6 @@ describe('removing pending transactions that have gone', () => {
 
   test('works for an asset created by the same message', async () => {
     const fresh = createService().internals;
-    fresh.cachedPendingCategoryID = 42;
     api.nextAssetID = ASSET;
     api.assets = [lmAsset(1, { name: 'Something else' })];
     api.rows = [row('2024-05-08', 'gone-pending')];

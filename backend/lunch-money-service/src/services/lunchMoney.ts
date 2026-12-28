@@ -28,6 +28,9 @@ interface Transactions {
 interface TransactionSource {
   account_id: string;
   name: string;
+  // Our lasting ID for its Lunch Money account, missing for accounts not refreshed since it
+  // was added
+  lunch_money_id?: string;
   connection_name: string;
   type: 'account' | 'card';
   sub_type: string;
@@ -58,6 +61,15 @@ interface LunchMoneyAsset {
   balance?: string;
   currency: string;
   institution_name: string;
+  external_id?: string | null;
+}
+
+// The Lunch Money account a message is for
+interface Target {
+  id: LunchMoneyAssetID;
+  key: LunchMoneyAssetKey;
+  isCash: boolean;
+  pendingCategoryID?: LunchMoneyCategoryID;
 }
 
 interface LunchMoneyTransactions {
@@ -94,12 +106,6 @@ export class LunchMoneyService {
 
   private consumer: Consumer;
 
-  private cachedAssetIDs = new Map<LunchMoneyAssetKey, LunchMoneyAssetID>();
-
-  private cachedAssetKeys = new Map<LunchMoneyAssetID, LunchMoneyAssetKey>();
-
-  private cachedPendingCategoryID!: LunchMoneyCategoryID;
-
   private consumerConnected = false;
 
   constructor() {
@@ -127,10 +133,6 @@ export class LunchMoneyService {
   }
 
   async start(): Promise<void> {
-    await Promise.all([
-      this.cachePendingCategoryID(),
-      this.cacheAssets(),
-    ]);
     await this.startConsumer();
   }
 
@@ -163,34 +165,36 @@ export class LunchMoneyService {
       const assetKey = this.getKeyForAsset(asset);
       logger.info(`Processing for asset ${assetKey}`);
 
-      let assetID = this.getAssetID(assetKey);
-
-      if (assetID !== undefined) {
-        // 1. If we have the asset, update the balance if a new one was specified
+      // 1. Find the Lunch Money account and update its balance, or create it with the balance.
+      // Accounts are looked up for every message, so changes in Lunch Money count straight away.
+      const found = await this.findAsset(asset, assetKey);
+      let assetID: LunchMoneyAssetID;
+      if (found) {
+        assetID = found.id;
         if (asset.balance) {
           logger.info(`New balance was specified for asset ${assetKey}, will update asset`);
-          await this.updateAssetBalance(assetID, asset.balance);
+          await this.updateAssetBalance(assetID, asset.balance, assetKey);
         } else {
           logger.info(`New balance was not specified for asset ${assetKey}`);
         }
       } else {
-        // 2. If we don't have the asset, create it and update the cache.
-        // No need to update the balance afterwards, if the asset has a balance,
-        // it would be set on creation.
         assetID = await this.createAsset(asset);
-        this.cacheAsset(assetKey, assetID);
       }
 
-      // 3. Process the transactions, if any exists
+      const hasPending = transactions.transactions.some((t) => t.status !== 'cleared');
+      const target: Target = {
+        id: assetID,
+        key: assetKey,
+        isCash: asset.type === 'cash',
+        pendingCategoryID: hasPending ? await this.getPendingCategoryID() : undefined,
+      };
+
+      // 2. Add the transactions, if there are any
       const count = transactions.transactions.length;
       if (count > 0) {
         const logSuffix = `${count} transaction${count === 1 ? '' : 's'} for asset ${assetKey}`;
         logger.info(`Processing ${logSuffix}`);
-        const transformedTransactions = this.transformTransactions(
-          transactions,
-          assetID,
-          asset.type === 'cash',
-        );
+        const transformedTransactions = this.transformTransactions(transactions, target);
         // In order, stopping at the first failure
         for (let i = 0; i < transformedTransactions.length; i += 1) {
           // eslint-disable-next-line no-await-in-loop
@@ -201,9 +205,9 @@ export class LunchMoneyService {
         logger.info(`No transactions to process for asset ${assetKey}`);
       }
 
-      // 4. On a full sync, remove the pending transactions the bank no longer has
+      // 3. On a full sync, remove the pending transactions the bank no longer has
       if (transactions.all_pending_since) {
-        await this.removeGonePendingTransactions(transactions, assetID, assetKey);
+        await this.removeGonePendingTransactions(transactions, target);
       }
     } catch (err) {
       if (err instanceof UnprocessableMessageError) {
@@ -254,18 +258,18 @@ export class LunchMoneyService {
       // Abusing the intention of this field,
       // but it organises everything very nicely.
       institution_name: source.connection_name,
+      ...(source.lunch_money_id ? { external_id: source.lunch_money_id } : {}),
     };
   }
 
   private transformTransactions(
     transactions: Transactions,
-    assetID: LunchMoneyAssetID,
-    isCashAsset: boolean,
+    target: Target,
   ): LunchMoneyTransactions[] {
     const clearedTransactions: LunchMoneyTransaction[] = [];
     const pendingTransactions: LunchMoneyTransaction[] = [];
     transactions.transactions.forEach((transaction) => {
-      const transformedTransaction = this.transformTransaction(transaction, assetID, isCashAsset);
+      const transformedTransaction = this.transformTransaction(transaction, target);
       if (transaction.status === 'cleared') {
         clearedTransactions.push(transformedTransaction);
       } else {
@@ -275,21 +279,22 @@ export class LunchMoneyService {
     logger.info(
       `Transformed ${clearedTransactions.length} cleared transactions `
       + `and ${pendingTransactions.length} pending transactions `
-      + `for asset ${this.getAssetKey(assetID)}`,
+      + `for asset ${target.key}`,
     );
 
     // Sent in batches: Lunch Money adds the new ones and skips any whose external_id is
     // already in the account. Cleared ones go first, with rules applied. Transactions without
     // an external_id go in their own batches, matched on date, payee and amount instead.
     return [
-      ...this.batches(clearedTransactions, true),
-      ...this.batches(pendingTransactions, false),
+      ...this.batches(clearedTransactions, true, target),
+      ...this.batches(pendingTransactions, false, target),
     ];
   }
 
   private batches(
     transactions: LunchMoneyTransaction[],
     applyRules: boolean,
+    target: Target,
   ): LunchMoneyTransactions[] {
     // Lunch Money refuses a whole batch that has the same external_id twice
     const seen = new Set<string>();
@@ -305,7 +310,8 @@ export class LunchMoneyService {
       seen.add(id);
       return true;
     });
-    const withoutID = unique.filter((transaction) => this.shouldSkipDuplicates(transaction));
+    const withoutID = unique
+      .filter((transaction) => this.shouldSkipDuplicates(transaction, target));
     const withID = unique.filter((transaction) => !withoutID.includes(transaction));
     const groups: [LunchMoneyTransaction[], boolean][] = [[withID, false], [withoutID, true]];
     const result: LunchMoneyTransactions[] = [];
@@ -326,14 +332,13 @@ export class LunchMoneyService {
   // account as negative, so account amounts are flipped. Cards already send purchases as positive.
   private transformTransaction(
     transaction: Transaction,
-    assetID: LunchMoneyAssetID,
-    isCashAsset: boolean,
+    target: Target,
   ): LunchMoneyTransaction {
     let categoryID;
     let payee = transaction.description;
     let externalID = transaction.normalised_provider_transaction_id;
     if (transaction.status === 'pending') {
-      categoryID = this.cachedPendingCategoryID;
+      categoryID = target.pendingCategoryID;
       payee = `${transaction.description} - Pending`;
       if (externalID) {
         externalID = `${externalID}-pending`;
@@ -347,11 +352,11 @@ export class LunchMoneyService {
       // so we always send the correct date
       // (assuming this server is running in the account owner's timezone).
       date: dayjs(transaction.timestamp).format('YYYY-MM-DD'),
-      amount: isCashAsset ? -transaction.amount : transaction.amount,
+      amount: target.isCash ? -transaction.amount : transaction.amount,
       category_id: categoryID,
       payee,
       currency: transaction.currency.toLowerCase(),
-      manual_account_id: assetID,
+      manual_account_id: target.id,
       status: 'reviewed',
       external_id: externalID,
     };
@@ -364,9 +369,9 @@ export class LunchMoneyService {
   // day differently. Failing here never stops the sync: it is tried again the next night.
   private async removeGonePendingTransactions(
     transactions: Transactions,
-    assetID: LunchMoneyAssetID,
-    assetKey: LunchMoneyAssetKey,
+    target: Target,
   ): Promise<void> {
+    const assetKey = target.key;
     const since = dayjs(transactions.all_pending_since);
     if (!since.isValid()) {
       logger.warn(`Not removing pending transactions for asset ${assetKey}: bad all_pending_since`);
@@ -375,10 +380,10 @@ export class LunchMoneyService {
     const firstDay = since.format('YYYY-MM-DD');
     const stillPending = new Set(transactions.transactions
       .filter((transaction) => transaction.status === 'pending')
-      .map((transaction) => this.transformTransaction(transaction, assetID, false).external_id)
+      .map((transaction) => this.transformTransaction(transaction, target).external_id)
       .filter((externalID): externalID is string => Boolean(externalID)));
     try {
-      const rows = await this.listTransactions(assetID);
+      const rows = await this.listTransactions(target);
       const gone = rows.filter((row) => row.external_id
         && row.external_id.endsWith(PENDING_SUFFIX)
         && !stillPending.has(row.external_id)
@@ -406,11 +411,11 @@ export class LunchMoneyService {
     }
   }
 
-  private async listTransactions(assetID: LunchMoneyAssetID): Promise<ListedTransaction[]> {
+  private async listTransactions(target: Target): Promise<ListedTransaction[]> {
     const rows: ListedTransaction[] = [];
     for (let offset = 0; ; offset += LIST_PAGE_SIZE) {
       const query = new URLSearchParams({
-        manual_account_id: String(assetID),
+        manual_account_id: String(target.id),
         start_date: '2000-01-01',
         end_date: dayjs().add(1, 'year').format('YYYY-MM-DD'),
         limit: String(LIST_PAGE_SIZE),
@@ -420,7 +425,7 @@ export class LunchMoneyService {
       const page = await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/transactions?${query}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${config.lunchMoney.accessToken}` },
-      }, `listing transactions for asset ${this.getAssetKey(assetID)}`);
+      }, `listing transactions for asset ${target.key}`);
       rows.push(...(page.transactions ?? []));
       if (!page.has_more) {
         return rows;
@@ -439,13 +444,13 @@ export class LunchMoneyService {
     }, `removing ${ids.length} transactions`);
   }
 
-  private shouldSkipDuplicates(transaction: LunchMoneyTransaction): boolean {
+  private shouldSkipDuplicates(transaction: LunchMoneyTransaction, target: Target): boolean {
     // De-duplication by external_id should be enough, if one is present
     const shouldSkip = !transaction.external_id;
     // Most sources should provide external IDs, so we want to know if any doesn't
     // and we end up skipping duplicates
     if (shouldSkip) {
-      logger.warn(`Will skip duplicates for transaction for ${this.getAssetKey(transaction.manual_account_id)}`);
+      logger.warn(`Will skip duplicates for transaction for ${target.key}`);
     }
     return shouldSkip;
   }
@@ -517,8 +522,11 @@ export class LunchMoneyService {
     return created.id;
   }
 
-  private async updateAssetBalance(assetID: LunchMoneyAssetID, balance: string): Promise<void> {
-    const assetKey = this.getAssetKey(assetID);
+  private async updateAssetBalance(
+    assetID: LunchMoneyAssetID,
+    balance: string,
+    assetKey: LunchMoneyAssetKey,
+  ): Promise<void> {
     const requestHeaders = {
       Authorization: `Bearer ${config.lunchMoney.accessToken}`,
       'Content-Type': 'application/json',
@@ -552,41 +560,40 @@ export class LunchMoneyService {
     return `${asset.institution_name}|${asset.name}|${asset.type}|${asset.subtype}|${asset.currency}`;
   }
 
-  private async cachePendingCategoryID(): Promise<void> {
-    const pendingCategoryID = await this.getPendingCategoryID();
-    this.cachedPendingCategoryID = pendingCategoryID;
-    logger.info(`Cached pending category ID ${pendingCategoryID}`);
-  }
-
-  private async cacheAssets(): Promise<void> {
-    logger.info('Caching assets');
+  // The account with our lasting ID, or else the one with the same name and kind. An account
+  // found by name is given the ID, so it is found by it from then on, whatever its name.
+  private async findAsset(
+    asset: LunchMoneyAsset,
+    assetKey: LunchMoneyAssetKey,
+  ): Promise<(LunchMoneyAsset & { id: LunchMoneyAssetID }) | undefined> {
     const assets = await this.getAssets();
-    const count = assets.length;
-    this.clearCachedAssets();
-    assets.forEach((asset) => {
-      const assetKey = this.getKeyForAsset(asset);
-      this.cacheAsset(assetKey, asset.id);
-      logger.info(`Cached asset ${assetKey}`);
-    });
-    logger.info(`Cached ${count} asset${count === 1 ? '' : 's'}`);
+    if (asset.external_id) {
+      const byID = assets.find((candidate) => candidate.external_id === asset.external_id);
+      if (byID) {
+        return byID;
+      }
+    }
+    const byKey = assets.find((candidate) => this.getKeyForAsset(candidate) === assetKey);
+    if (byKey && asset.external_id) {
+      await this.setAssetExternalID(byKey.id, asset.external_id, assetKey);
+    }
+    return byKey;
   }
 
-  private cacheAsset(assetKey: LunchMoneyAssetKey, assetID: LunchMoneyAssetID) {
-    this.cachedAssetIDs.set(assetKey, assetID);
-    this.cachedAssetKeys.set(assetID, assetKey);
-  }
-
-  private clearCachedAssets() {
-    this.cachedAssetIDs.clear();
-    this.cachedAssetKeys.clear();
-  }
-
-  private getAssetID(assetKey: LunchMoneyAssetKey): LunchMoneyAssetID | undefined {
-    return this.cachedAssetIDs.get(assetKey);
-  }
-
-  private getAssetKey(assetID: LunchMoneyAssetID): LunchMoneyAssetKey | undefined {
-    return this.cachedAssetKeys.get(assetID);
+  private async setAssetExternalID(
+    assetID: LunchMoneyAssetID,
+    externalID: string,
+    assetKey: LunchMoneyAssetKey,
+  ): Promise<void> {
+    await this.fetchJson(`${config.lunchMoney.apiOrigin}/v2/manual_accounts/${assetID}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${config.lunchMoney.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ external_id: externalID }),
+    }, `setting the ID of asset ${assetKey}`);
+    logger.info(`Asset ${assetKey} is now found by its ID ${externalID}`);
   }
 
   // Retry transient failures (429, 5xx/HTML error pages, network) with backoff so an

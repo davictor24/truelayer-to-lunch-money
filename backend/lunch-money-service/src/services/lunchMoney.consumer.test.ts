@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { EachMessagePayload } from 'kafkajs';
 import logger from '../utils/logger';
 import {
-  DEFAULT_KEY, FakeConsumer, FakeLunchMoney, TOPIC, createService, lmAsset, source, txn,
+  FakeConsumer, FakeLunchMoney, TOPIC, createService, lmAsset, source, txn,
 } from './lunchMoney.fakes';
 import defaultService, { LunchMoneyService } from './lunchMoney';
 
@@ -100,27 +100,14 @@ describe('health', () => {
 });
 
 describe('start', () => {
-  test('caches the pending category and assets, then subscribes and runs', async () => {
-    api.categories = [{ id: 42, name: 'Pending' }];
-    api.assets = [lmAsset(7)];
+  test('subscribes and runs, without calling Lunch Money', async () => {
     const { internals, consumer } = createService();
     await internals.start();
-    assert.equal(internals.cachedPendingCategoryID, 42);
-    assert.equal(internals.getAssetID(DEFAULT_KEY), 7);
+    assert.equal(api.calls.length, 0);
     assert.equal(consumer.connect.mock.callCount(), 1);
     assert.deepEqual(consumer.subscribe.mock.calls[0].arguments, [{ topic: TOPIC }]);
     assert.equal(consumer.run.mock.callCount(), 1);
     assert.equal(typeof consumer.eachMessage, 'function');
-  });
-
-  test('does not connect to Kafka if caching fails', async () => {
-    api.overrides.push((c) => (c.path === '/v2/manual_accounts'
-      ? new Response('denied', { status: 401 })
-      : undefined));
-    const { internals, consumer } = createService();
-    await assert.rejects(internals.start(), /Error fetching assets: 401 denied/);
-    assert.equal(consumer.connect.mock.callCount(), 0);
-    assert.equal(consumer.run.mock.callCount(), 0);
   });
 
   test('a Kafka connection failure rejects start', async () => {
@@ -148,10 +135,12 @@ describe('eachMessage', () => {
     };
     await deliver(consumer, payload(Buffer.from(JSON.stringify(message))));
     assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
+      'GET /v2/manual_accounts',
       'PUT /v2/manual_accounts/7',
+      'GET /v2/categories',
       'POST /v2/transactions',
     ]);
-    const body = api.calls[1].body as { transactions: { category_id: number }[] };
+    const body = api.calls[3].body as { transactions: { category_id: number }[] };
     assert.equal(body.transactions[0].category_id, 42);
   });
 
@@ -163,7 +152,7 @@ describe('eachMessage', () => {
 
   test('a processing error rejects so kafkajs does not commit the offset', async () => {
     const { consumer } = await started();
-    api.overrides.push(() => new Response('bad', { status: 400 }));
+    api.overrides.push((c) => (c.method === 'PUT' ? new Response('bad', { status: 400 }) : undefined));
     const message = { source: source({ balance: 1 }), transactions: [] };
     await assert.rejects(
       deliver(consumer, payload(Buffer.from(JSON.stringify(message)))),
@@ -210,7 +199,7 @@ describe('eachMessage', () => {
     const message = { source: source({ balance: 1 }), transactions: [] };
     await assert.rejects(
       deliver(consumer, payload(Buffer.from(JSON.stringify(message)))),
-      /Gave up updating balance .* after 8 attempts: network error: fetch failed/,
+      /Gave up fetching assets after 8 attempts: network error: fetch failed/,
     );
   });
 });

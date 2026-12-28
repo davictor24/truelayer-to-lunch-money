@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import logger from '../utils/logger';
 import {
   ACCESS_TOKEN, DEFAULT_KEY, FakeLunchMoney, Internals, LMTxns,
-  createService, jsonResponse, lmAsset, source, txn,
+  createService, jsonResponse, lmAsset, source, target, txn,
 } from './lunchMoney.fakes';
 
 process.env.TZ = 'Europe/London';
@@ -60,11 +60,10 @@ describe('pending category', () => {
     assert.equal(await service.getPendingCategoryID(), 900);
   });
 
-  test('cachePendingCategoryID stores the id used for pending transactions', async () => {
+  test('looks in grouped categories too', async () => {
     api.categories = [{ id: 77, name: 'Pending' }];
-    await service.cachePendingCategoryID();
-    assert.equal(service.cachedPendingCategoryID, 77);
-    assert.equal(service.transformTransaction(txn({ status: 'pending' }), 1, true).category_id, 77);
+    assert.equal(await service.getPendingCategoryID(), 77);
+    assert.equal(api.calls[0].query.get('format'), 'flattened');
   });
 
   test('a failed lookup rejects', async () => {
@@ -78,50 +77,61 @@ describe('pending category', () => {
   });
 });
 
-describe('asset cache', () => {
-  test('cacheAssets keys every Lunch Money asset both ways', async () => {
+describe('finding the Lunch Money account', () => {
+  const find = (overrides = {}) => {
+    const asset = service.transformTransactionSource(source(overrides));
+    return service.findAsset(asset, service.getKeyForAsset(asset));
+  };
+  const renamed = { name: 'Renamed In Lunch Money', display_name: 'Renamed In Lunch Money' };
+
+  test('a source without an ID finds the account with the same name and kind', async () => {
     api.assets = [
-      lmAsset(1),
-      lmAsset(2, {
-        name: 'Rainy Day', display_name: 'Rainy Day', subtype: 'savings',
-      }),
-      lmAsset(3, {
-        name: 'Credit Card', type: 'credit', subtype: 'credit card', institution_name: 'Other Bank',
-      }),
+      lmAsset(1, { subtype: 'savings' }),
+      lmAsset(2),
+      lmAsset(3, { institution_name: 'Other Bank' }),
     ];
-    await service.cacheAssets();
-    assert.equal(service.getAssetID(DEFAULT_KEY), 1);
-    assert.equal(service.getAssetID('Test Bank|Rainy Day|cash|savings|gbp'), 2);
-    assert.equal(service.getAssetID('Other Bank|Credit Card|credit|credit card|gbp'), 3);
-    assert.equal(service.getAssetKey(2), 'Test Bank|Rainy Day|cash|savings|gbp');
+    assert.equal((await find())?.id, 2);
     assert.deepEqual(api.calls.map((c) => [c.method, c.path, c.headers]), [['GET', '/v2/manual_accounts', authOnly]]);
   });
 
-  test('cacheAssets replaces what was cached before', async () => {
-    service.cacheAsset('Old|Gone|cash|checking|gbp', 99);
+  test('a source with an ID finds its account by the ID, whatever it is called', async () => {
+    api.assets = [lmAsset(1), lmAsset(2, { ...renamed, external_id: 'lm-1' })];
+    assert.equal((await find({ lunch_money_id: 'lm-1' }))?.id, 2);
+    assert.equal(api.callsTo('PUT', '/v2/manual_accounts/1').length, 0);
+  });
+
+  test('an account found by name is given the ID, so it is found by it from then on', async () => {
+    api.assets = [lmAsset(4)];
+    assert.equal((await find({ lunch_money_id: 'lm-1' }))?.id, 4);
+    const [put] = api.callsTo('PUT', '/v2/manual_accounts/4');
+    assert.deepEqual(put.body, { external_id: 'lm-1' });
+    assert.deepEqual(put.headers, authJson);
+  });
+
+  test('an account found by name with another ID is given the new one', async () => {
+    api.assets = [lmAsset(4, { external_id: 'lm-old' })];
+    assert.equal((await find({ lunch_money_id: 'lm-new' }))?.id, 4);
+    assert.deepEqual(api.callsTo('PUT', '/v2/manual_accounts/4')[0].body, { external_id: 'lm-new' });
+  });
+
+  test('nothing found when neither the ID nor the name match', async () => {
+    api.assets = [lmAsset(1, renamed)];
+    assert.equal(await find({ lunch_money_id: 'lm-1' }), undefined);
+    assert.equal(await find(), undefined);
+  });
+
+  test('accounts are looked up again every time, so changes count straight away', async () => {
     api.assets = [lmAsset(1)];
-    await service.cacheAssets();
-    assert.equal(service.getAssetID('Old|Gone|cash|checking|gbp'), undefined);
-    assert.equal(service.getAssetKey(99), undefined);
-    assert.equal(service.getAssetID(DEFAULT_KEY), 1);
+    assert.equal((await find())?.id, 1);
+    api.assets = [lmAsset(2)];
+    assert.equal((await find())?.id, 2);
+    assert.equal(api.callsTo('GET', '/v2/manual_accounts').length, 2);
   });
 
-  test('an empty asset list empties the cache', async () => {
-    service.cacheAsset(DEFAULT_KEY, 1);
-    await service.cacheAssets();
-    assert.equal(service.getAssetID(DEFAULT_KEY), undefined);
-  });
-
-  test('a Lunch Money asset matches the key of the TrueLayer source it came from', async () => {
-    api.assets = [lmAsset(5)];
-    await service.cacheAssets();
-    const asset = service.transformTransactionSource(source());
-    assert.equal(service.getAssetID(service.getKeyForAsset(asset)), 5);
-  });
-
-  test('unknown keys and ids are undefined', () => {
-    assert.equal(service.getAssetID('nope'), undefined);
-    assert.equal(service.getAssetKey(123), undefined);
+  test('a failed ID update rejects', async () => {
+    api.assets = [lmAsset(4)];
+    api.overrides.push((c) => (c.method === 'PUT' ? jsonResponse({ message: 'bad' }, 400) : undefined));
+    await assert.rejects(find({ lunch_money_id: 'lm-1' }), /Error setting the ID of asset/);
   });
 
   test('getAssets returns the assets from the API', async () => {
@@ -153,9 +163,10 @@ describe('createAsset and updateAssetBalance', () => {
     assert.equal((api.callsTo('POST', '/v2/manual_accounts')[0].body as { balance: string }).balance, '0');
   });
 
-  test('createAsset does not cache by itself', async () => {
-    await service.createAsset(service.transformTransactionSource(source()));
-    assert.equal(service.getAssetID(DEFAULT_KEY), undefined);
+  test('createAsset sends our ID along when the source has one', async () => {
+    await service.createAsset(service.transformTransactionSource(source({ lunch_money_id: 'lm-1' })));
+    const [create] = api.callsTo('POST', '/v2/manual_accounts');
+    assert.equal((create.body as { external_id: string }).external_id, 'lm-1');
   });
 
   test('createAsset rejects on a 4xx', async () => {
@@ -167,8 +178,8 @@ describe('createAsset and updateAssetBalance', () => {
   });
 
   test('updateAssetBalance puts only the balance to the asset url', async () => {
-    service.cacheAsset(DEFAULT_KEY, 31);
-    await service.updateAssetBalance(31, '-45.1');
+    api.assets.push(lmAsset(31));
+    await service.updateAssetBalance(31, '-45.1', DEFAULT_KEY);
     assert.deepEqual(api.calls, [{
       method: 'PUT',
       path: '/v2/manual_accounts/31',
@@ -179,10 +190,10 @@ describe('createAsset and updateAssetBalance', () => {
   });
 
   test('updateAssetBalance rejects on a 4xx', async () => {
-    service.cacheAsset(DEFAULT_KEY, 31);
+    api.assets.push(lmAsset(31));
     api.overrides.push(() => jsonResponse({ error: 'not found' }, 404));
     await assert.rejects(
-      service.updateAssetBalance(31, '1'),
+      service.updateAssetBalance(31, '1', DEFAULT_KEY),
       { message: `Error updating balance for asset ${DEFAULT_KEY}: 404 {"error":"not found"}` },
     );
   });
@@ -190,7 +201,7 @@ describe('createAsset and updateAssetBalance', () => {
 
 describe('insertTransactions', () => {
   const batch = (): LMTxns => ({
-    transactions: [service.transformTransaction(txn(), 7, true)],
+    transactions: [service.transformTransaction(txn(), target(7, true))],
     apply_rules: true,
     skip_duplicates: false,
     skip_balance_update: true,
@@ -242,13 +253,15 @@ describe('insertTransactions', () => {
 
 describe('processTransactions', () => {
   const inserted = () => api.callsTo('POST', '/v2/transactions').map((c) => c.body as LMTxns);
+  // Everything but the lookups, which happen for every message
+  const writes = () => api.calls.filter((c) => c.method !== 'GET');
 
   beforeEach(() => {
-    service.cachedPendingCategoryID = 42;
+    api.categories = [{ id: 42, name: 'Pending' }];
   });
 
   test('known asset with a balance: updates the balance then inserts each transaction', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({
       source: source({ balance: 99.99 }),
       transactions: [
@@ -256,12 +269,12 @@ describe('processTransactions', () => {
         txn({ normalised_provider_transaction_id: 'c1' }),
       ],
     });
-    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
+    assert.deepEqual(writes().map((c) => `${c.method} ${c.path}`), [
       'PUT /v2/manual_accounts/7',
       'POST /v2/transactions',
       'POST /v2/transactions',
     ]);
-    assert.deepEqual(api.calls[0].body, { balance: '99.99' });
+    assert.deepEqual(writes()[0].body, { balance: '99.99' });
     const [cleared, pending] = inserted();
     assert.deepEqual(cleared, {
       transactions: [{
@@ -295,7 +308,7 @@ describe('processTransactions', () => {
   });
 
   test('inserts in batches, cleared first, each waiting for the one before', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     let inFlight = 0;
     let maxInFlight = 0;
     api.overrides.push((c) => {
@@ -328,9 +341,9 @@ describe('processTransactions', () => {
   });
 
   test('a known asset with id 0 is used, not created again', async () => {
-    service.cacheAsset(DEFAULT_KEY, 0);
+    api.assets.push(lmAsset(0));
     await service.processTransactions({ source: source({ balance: 2 }), transactions: [txn()] });
-    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
+    assert.deepEqual(writes().map((c) => `${c.method} ${c.path}`), [
       'PUT /v2/manual_accounts/0',
       'POST /v2/transactions',
     ]);
@@ -338,59 +351,84 @@ describe('processTransactions', () => {
   });
 
   test('known asset with a zero balance still updates it', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({ source: source({ balance: 0 }), transactions: [] });
-    assert.deepEqual(api.calls.map((c) => [c.method, c.path, c.body]), [['PUT', '/v2/manual_accounts/7', { balance: '0' }]]);
+    assert.deepEqual(writes().map((c) => [c.method, c.path, c.body]), [['PUT', '/v2/manual_accounts/7', { balance: '0' }]]);
   });
 
   test('known asset without a balance does not touch the asset', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({ source: source(), transactions: [txn()] });
-    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), ['POST /v2/transactions']);
+    assert.deepEqual(writes().map((c) => `${c.method} ${c.path}`), ['POST /v2/transactions']);
   });
 
   test('known asset with a NaN balance does not touch the asset', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({ source: source({ balance: NaN }), transactions: [] });
-    assert.equal(api.calls.length, 0);
+    assert.equal(writes().length, 0);
   });
 
-  test('unknown asset: creates it with its balance, caches it, does not PUT', async () => {
+  test('unknown asset: creates it with its balance, does not PUT', async () => {
     await service.processTransactions({
       source: source({ balance: 10 }),
       transactions: [txn()],
     });
-    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
+    assert.deepEqual(writes().map((c) => `${c.method} ${c.path}`), [
       'POST /v2/manual_accounts',
       'POST /v2/transactions',
     ]);
-    assert.equal((api.calls[0].body as { balance: string }).balance, '10');
-    assert.equal(service.getAssetID(DEFAULT_KEY), 500);
-    assert.equal(service.getAssetKey(500), DEFAULT_KEY);
+    assert.equal((writes()[0].body as { balance: string }).balance, '10');
+    assert.deepEqual(api.assets.map((a) => a.id), [500]);
     assert.equal(inserted()[0].transactions[0].manual_account_id, 500);
   });
 
   test('unknown asset is created only once across messages', async () => {
     await service.processTransactions({ source: source(), transactions: [] });
     await service.processTransactions({ source: source({ balance: 3 }), transactions: [] });
-    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), [
+    assert.deepEqual(writes().map((c) => `${c.method} ${c.path}`), [
       'POST /v2/manual_accounts',
       'PUT /v2/manual_accounts/500',
     ]);
   });
 
   test('a different source creates a separate asset', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({
       source: source({ name: 'Joint Account' }),
       transactions: [],
     });
-    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.path}`), ['POST /v2/manual_accounts']);
-    assert.equal(service.getAssetID('Test Bank|Joint Account|cash|checking|gbp'), 500);
+    assert.deepEqual(writes().map((c) => `${c.method} ${c.path}`), ['POST /v2/manual_accounts']);
+    assert.equal(api.assets[1].name, 'Joint Account');
+  });
+
+  test('looks up the accounts for every message, and the Pending category only when needed', async () => {
+    api.assets.push(lmAsset(7));
+    await service.processTransactions({ source: source(), transactions: [txn()] });
+    await service.processTransactions({ source: source(), transactions: [txn({ status: 'pending' })] });
+    assert.equal(api.callsTo('GET', '/v2/manual_accounts').length, 2);
+    assert.equal(api.callsTo('GET', '/v2/categories').length, 1);
+  });
+
+  test('an account renamed in Lunch Money is still found by its ID', async () => {
+    api.assets.push(lmAsset(7, { name: 'My Renamed Account', external_id: 'lm-7' }));
+    await service.processTransactions({
+      source: source({ lunch_money_id: 'lm-7', balance: 5 }),
+      transactions: [txn()],
+    });
+    assert.deepEqual(writes().map((c) => `${c.method} ${c.path}`), [
+      'PUT /v2/manual_accounts/7',
+      'POST /v2/transactions',
+    ]);
+    assert.equal(api.assets.length, 1);
+  });
+
+  test('a new account is created with its ID', async () => {
+    await service.processTransactions({ source: source({ lunch_money_id: 'lm-9' }), transactions: [] });
+    assert.equal(api.assets[0].external_id, 'lm-9');
   });
 
   test('empty transactions: nothing inserted', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({ source: source(), transactions: [] });
     assert.equal(inserted().length, 0);
   });
@@ -401,13 +439,13 @@ describe('processTransactions', () => {
       transactions: [txn(), txn({ status: 'pending' })],
     });
     assert.deepEqual(inserted().map((b) => b.transactions[0].amount), [-3.5, -3.5]);
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({ source: source(), transactions: [txn()] });
     assert.equal(inserted()[2].transactions[0].amount, 3.5);
   });
 
   test('a transaction without an id is inserted with skip_duplicates', async () => {
-    service.cacheAsset(DEFAULT_KEY, 7);
+    api.assets.push(lmAsset(7));
     await service.processTransactions({
       source: source(),
       transactions: [txn({ normalised_provider_transaction_id: undefined })],
@@ -433,7 +471,7 @@ describe('processTransactions', () => {
 
     ['CHARGE', 'PREPAID'].forEach((subType) => {
       test(`an invalid source subtype ${subType}`, async () => {
-        service.cacheAsset(DEFAULT_KEY, 7);
+        api.assets.push(lmAsset(7));
         await service.processTransactions({
           source: source({ type: 'CARD', sub_type: subType, balance: 1 }),
           transactions: [txn()],
@@ -453,19 +491,19 @@ describe('processTransactions', () => {
       error = mock.method(logger, 'error', () => logger);
     });
 
-    test('a failed asset creation, without caching or inserting', async () => {
-      api.overrides.push(() => jsonResponse({ error: 'bad' }, 400));
+    test('a failed asset creation, without inserting', async () => {
+      api.overrides.push((c) => (c.method === 'POST' ? jsonResponse({ error: 'bad' }, 400) : undefined));
       await assert.rejects(
         service.processTransactions({ source: source(), transactions: [txn()] }),
         /Error creating asset/,
       );
-      assert.equal(service.getAssetID(DEFAULT_KEY), undefined);
+      assert.equal(api.assets.length, 0);
       assert.equal(inserted().length, 0);
       assert.equal(error.mock.callCount(), 1);
     });
 
     test('a failed balance update, before any insert', async () => {
-      service.cacheAsset(DEFAULT_KEY, 7);
+      api.assets.push(lmAsset(7));
       api.overrides.push((c) => (c.method === 'PUT' ? jsonResponse({ error: 'bad' }, 422) : undefined));
       await assert.rejects(
         service.processTransactions({ source: source({ balance: 1 }), transactions: [txn()] }),
@@ -475,7 +513,7 @@ describe('processTransactions', () => {
     });
 
     test('a rejected batch fails the message and stops the rest', async () => {
-      service.cacheAsset(DEFAULT_KEY, 7);
+      api.assets.push(lmAsset(7));
       api.overrides.push((c) => {
         const body = c.body as LMTxns | undefined;
         return body?.transactions?.some((t) => t.external_id === 'bad')
@@ -502,7 +540,7 @@ describe('processTransactions', () => {
     });
 
     test('a non-Error throw is logged as a string and rethrown', async () => {
-      service.cacheAsset(DEFAULT_KEY, 7);
+      api.assets.push(lmAsset(7));
       mock.method(service, 'insertTransactions', async () => {
         // eslint-disable-next-line @typescript-eslint/no-throw-literal
         throw 'plain string';
