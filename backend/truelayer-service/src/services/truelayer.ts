@@ -28,7 +28,10 @@ interface Tokens {
 
 interface Transactions {
   source: TransactionSource;
-  transactions: Transaction[]
+  transactions: Transaction[];
+  // Set on full syncs: the pending transactions sent are all of them since this time,
+  // so the other side can remove pending ones that have since gone
+  all_pending_since?: string;
 }
 
 interface TransactionSource {
@@ -316,7 +319,11 @@ export class TruelayerService {
         const balance = await this.getBalance(source.account_id, source.type, accessToken);
         updatedSource.balance = balance;
       }
-      await this.publishTransactions({ source: updatedSource, transactions });
+      await this.publishTransactions({
+        source: updatedSource,
+        transactions,
+        ...(includeCurrentBalance ? { all_pending_since: since.toISOString() } : {}),
+      });
       logger.info(`Successfully queued ${logSuffix}`);
     } catch (err) {
       logger.error(

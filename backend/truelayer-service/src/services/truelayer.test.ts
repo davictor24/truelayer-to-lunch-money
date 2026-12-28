@@ -1029,6 +1029,33 @@ describe('way-back syncs', () => {
     assert.equal(send.mock.callCount(), 0);
   });
 
+  test('way-back syncs say their pending transactions are all of them since the window start', async () => {
+    const { service, sent } = setup();
+    const connection = await fakeConnection({ cards: [] });
+    mock.method(ConnectionModel, 'find', () => query([connection]));
+    const fetchMock = mockFetch(bankAPI({ pending: { 'acc-1': [{ description: 'Hold', amount: -5 }] } }));
+
+    await service.queueTransactionsForConnectionNameWayBack('test-connection');
+
+    const { value } = sent()[0].messages[0];
+    const from = fetchedURLs(fetchMock)
+      .find((url) => url.pathname.endsWith('/pending'))?.searchParams.get('from');
+    assert.equal(value.all_pending_since, from);
+    assert.deepEqual(value.transactions, [{ description: 'Hold', amount: -5, status: 'pending' }]);
+  });
+
+  test('regular syncs do not say their pending transactions are complete', async () => {
+    const { service, sent } = setup();
+    const connection = await fakeConnection({ cards: [] });
+    mock.method(ConnectionModel, 'find', () => query([connection]));
+    mockFetch(bankAPI({ pending: { 'acc-1': [{ description: 'Hold', amount: -5 }] } }));
+
+    await service.queueTransactions();
+
+    assert.equal(sent().length, 1);
+    assert.equal('all_pending_since' in sent()[0].messages[0].value, false);
+  });
+
   test('queueTransactionsForConnectionWayBack syncs 30 days with balances', async () => {
     const { service, sent } = setup();
     const connection = await fakeConnection();
