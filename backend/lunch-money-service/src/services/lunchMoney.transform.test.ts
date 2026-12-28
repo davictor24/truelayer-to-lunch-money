@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_KEY, createService, source, txn,
+  DEFAULT_KEY, LMTxns, createService, source, txn,
 } from './lunchMoney.fakes';
 
 // Dates are formatted in the local time zone, so pin one with daylight saving.
@@ -216,65 +216,86 @@ describe('transformTransactions', () => {
       txn({ normalised_provider_transaction_id: 'c1' }),
       txn({ normalised_provider_transaction_id: undefined }),
       txn({ normalised_provider_transaction_id: 'p2', status: 'pending' }),
+      txn({ normalised_provider_transaction_id: 'c2' }),
     ],
   };
+  const ids = (batches: LMTxns[]) => batches.map((b) => b.transactions.map((t) => t.external_id));
 
-  test('sends each transaction on its own, cleared first then pending', () => {
-    const result = service.transformTransactions(message, 7, true);
-    assert.equal(result.length, 4);
-    result.forEach((r) => assert.equal(r.transactions.length, 1));
-    assert.deepEqual(
-      result.map((r) => r.transactions[0].external_id),
-      ['c1', undefined, 'p1-pending', 'p2-pending'],
-    );
+  test('sends cleared ones first, then pending, those without an id in their own batch', () => {
+    assert.deepEqual(ids(service.transformTransactions(message, 7, true)), [
+      ['c1', 'c2'],
+      [undefined],
+      ['p1-pending', 'p2-pending'],
+    ]);
   });
 
   test('cleared transactions apply rules', () => {
-    const [first, second] = service.transformTransactions(message, 7, true);
-    [first, second].forEach((r) => {
+    const [withID, withoutID] = service.transformTransactions(message, 7, true);
+    [withID, withoutID].forEach((r) => {
       assert.equal(r.apply_rules, true);
       assert.equal(r.skip_balance_update, true);
-      assert.equal(r.transactions[0].category_id, undefined);
+      r.transactions.forEach((t) => assert.equal(t.category_id, undefined));
     });
   });
 
   test('pending transactions skip rules', () => {
-    const [, , third, fourth] = service.transformTransactions(message, 7, true);
-    [third, fourth].forEach((r) => {
-      assert.equal(r.apply_rules, false);
-      assert.equal(r.skip_balance_update, true);
-      assert.equal(r.transactions[0].category_id, 42);
-    });
+    const pending = service.transformTransactions(message, 7, true)[2];
+    assert.equal(pending.apply_rules, false);
+    assert.equal(pending.skip_balance_update, true);
+    pending.transactions.forEach((t) => assert.equal(t.category_id, 42));
   });
 
-  test('skip_duplicates is only set when there is no external id', () => {
+  test('skip_duplicates is only set for the batch without external ids', () => {
     assert.deepEqual(
       service.transformTransactions(message, 7, true).map((r) => r.skip_duplicates),
-      [false, true, false, false],
+      [false, true, false],
     );
+  });
+
+  test('the same external id twice is sent once, as Lunch Money refuses such a batch', () => {
+    const twice = {
+      ...message,
+      transactions: [
+        txn({ normalised_provider_transaction_id: 'c1', amount: -1 }),
+        txn({ normalised_provider_transaction_id: 'c1', amount: -2 }),
+        txn({ normalised_provider_transaction_id: 'c2' }),
+      ],
+    };
+    const [batch] = service.transformTransactions(twice, 7, true);
+    const sent = batch.transactions.map((t) => [t.external_id, t.amount]);
+    assert.deepEqual(sent, [['c1', 1], ['c2', 3.5]]);
+  });
+
+  test('more than 500 are split into batches of 500', () => {
+    const many = {
+      ...message,
+      transactions: Array.from(
+        { length: 1201 },
+        (_, i) => txn({ normalised_provider_transaction_id: `c${i}` }),
+      ),
+    };
+    const sizes = service.transformTransactions(many, 7, true).map((b) => b.transactions.length);
+    assert.deepEqual(sizes, [500, 500, 201]);
   });
 
   test('amounts are flipped for cash assets', () => {
     service.transformTransactions(message, 7, true).forEach((r) => {
-      assert.equal(r.transactions[0].amount, 3.5);
+      r.transactions.forEach((t) => assert.equal(t.amount, 3.5));
     });
   });
 
   test('amounts are kept for credit assets', () => {
     service.transformTransactions(message, 7, false).forEach((r) => {
-      assert.equal(r.transactions[0].amount, -3.5);
+      r.transactions.forEach((t) => assert.equal(t.amount, -3.5));
     });
   });
 
-  test('every transaction is marked reviewed', () => {
+  test('every transaction is marked reviewed and carries the asset id', () => {
     service.transformTransactions(message, 7, true).forEach((r) => {
-      assert.equal(r.transactions[0].status, 'reviewed');
-    });
-  });
-
-  test('every transaction carries the asset id', () => {
-    service.transformTransactions(message, 7, true).forEach((r) => {
-      assert.equal(r.transactions[0].manual_account_id, 7);
+      r.transactions.forEach((t) => {
+        assert.equal(t.status, 'reviewed');
+        assert.equal(t.manual_account_id, 7);
+      });
     });
   });
 
@@ -283,7 +304,6 @@ describe('transformTransactions', () => {
   });
 
   test('works for an asset that is not cached', () => {
-    const result = service.transformTransactions(message, 999, false);
-    assert.equal(result.length, 4);
+    assert.equal(service.transformTransactions(message, 999, false).length, 3);
   });
 });

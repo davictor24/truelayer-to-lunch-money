@@ -294,7 +294,7 @@ describe('processTransactions', () => {
     });
   });
 
-  test('inserts one at a time, cleared first, each waiting for the one before', async () => {
+  test('inserts in batches, cleared first, each waiting for the one before', async () => {
     service.cacheAsset(DEFAULT_KEY, 7);
     let inFlight = 0;
     let maxInFlight = 0;
@@ -307,7 +307,7 @@ describe('processTransactions', () => {
       return new Promise((resolve) => {
         setImmediate(() => {
           inFlight -= 1;
-          resolve(jsonResponse({ ids: [1] }));
+          resolve(jsonResponse({ transactions: [], skipped_duplicates: [] }, 201));
         });
       });
     });
@@ -322,8 +322,8 @@ describe('processTransactions', () => {
     });
     assert.equal(maxInFlight, 1);
     assert.deepEqual(
-      inserted().map((b) => b.transactions[0].external_id),
-      ['c1', 'c2', 'p1-pending', 'p2-pending'],
+      inserted().map((b) => b.transactions.map((t) => t.external_id)),
+      [['c1', 'c2'], ['p1-pending', 'p2-pending']],
     );
   });
 
@@ -474,11 +474,11 @@ describe('processTransactions', () => {
       assert.equal(inserted().length, 0);
     });
 
-    test('one rejected transaction fails the message and stops the rest', async () => {
+    test('a rejected batch fails the message and stops the rest', async () => {
       service.cacheAsset(DEFAULT_KEY, 7);
       api.overrides.push((c) => {
         const body = c.body as LMTxns | undefined;
-        return body?.transactions?.[0]?.external_id === 'bad'
+        return body?.transactions?.some((t) => t.external_id === 'bad')
           ? jsonResponse({ message: 'Request Validation Failure', errors: [{ errMsg: 'rejected' }] }, 400)
           : undefined;
       });
@@ -494,7 +494,11 @@ describe('processTransactions', () => {
         }),
         /Error inserting transactions: 400/,
       );
-      assert.deepEqual(inserted().map((b) => b.transactions[0].external_id), ['good1', 'bad']);
+      // The cleared batch was refused, so the pending one was never sent
+      assert.deepEqual(
+        inserted().map((b) => b.transactions.map((t) => t.external_id)),
+        [['good1', 'bad', 'good2']],
+      );
     });
 
     test('a non-Error throw is logged as a string and rethrown', async () => {

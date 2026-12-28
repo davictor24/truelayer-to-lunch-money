@@ -8,6 +8,7 @@ const MAX_RETRIES = 8;
 const BASE_DELAY_MS = 1000;
 const MAX_DELAY_MS = 60000;
 const DELETE_BATCH_SIZE = 100;
+const INSERT_BATCH_SIZE = 500; // the most Lunch Money takes in one request
 const LIST_PAGE_SIZE = 2000;
 const PENDING_SUFFIX = '-pending';
 
@@ -190,7 +191,7 @@ export class LunchMoneyService {
           assetID,
           asset.type === 'cash',
         );
-        // One at a time, in order, stopping at the first failure
+        // In order, stopping at the first failure
         for (let i = 0; i < transformedTransactions.length; i += 1) {
           // eslint-disable-next-line no-await-in-loop
           await this.insertTransactions(transformedTransactions[i]);
@@ -277,25 +278,48 @@ export class LunchMoneyService {
       + `for asset ${this.getAssetKey(assetID)}`,
     );
 
-    // A problem with the Lunch Money API is that if skip_duplicates is set to false
-    // and if any of the transactions has an external_id which already exists,
-    // all other transactions in the array, even new ones which don't exist yet, are ignored.
-    // The only solution I can think of right now is to send each transaction independently.
-    // They are sent one at a time, so a large batch doesn't hit rate limits all at once.
-    const transformedTransactions: LunchMoneyTransactions[] = [];
-    clearedTransactions.forEach((transaction) => transformedTransactions.push({
-      transactions: [transaction],
-      apply_rules: true,
-      skip_duplicates: this.shouldSkipDuplicates(transaction),
-      skip_balance_update: true,
-    }));
-    pendingTransactions.forEach((transaction) => transformedTransactions.push({
-      transactions: [transaction],
-      apply_rules: false,
-      skip_duplicates: this.shouldSkipDuplicates(transaction),
-      skip_balance_update: true,
-    }));
-    return transformedTransactions;
+    // Sent in batches: Lunch Money adds the new ones and skips any whose external_id is
+    // already in the account. Cleared ones go first, with rules applied. Transactions without
+    // an external_id go in their own batches, matched on date, payee and amount instead.
+    return [
+      ...this.batches(clearedTransactions, true),
+      ...this.batches(pendingTransactions, false),
+    ];
+  }
+
+  private batches(
+    transactions: LunchMoneyTransaction[],
+    applyRules: boolean,
+  ): LunchMoneyTransactions[] {
+    // Lunch Money refuses a whole batch that has the same external_id twice
+    const seen = new Set<string>();
+    const unique = transactions.filter((transaction) => {
+      const id = transaction.external_id;
+      if (!id) {
+        return true;
+      }
+      if (seen.has(id)) {
+        logger.warn(`Leaving out a second transaction with external_id ${id}`);
+        return false;
+      }
+      seen.add(id);
+      return true;
+    });
+    const withoutID = unique.filter((transaction) => this.shouldSkipDuplicates(transaction));
+    const withID = unique.filter((transaction) => !withoutID.includes(transaction));
+    const groups: [LunchMoneyTransaction[], boolean][] = [[withID, false], [withoutID, true]];
+    const result: LunchMoneyTransactions[] = [];
+    groups.forEach(([group, skipDuplicates]) => {
+      for (let i = 0; i < group.length; i += INSERT_BATCH_SIZE) {
+        result.push({
+          transactions: group.slice(i, i + INSERT_BATCH_SIZE),
+          apply_rules: applyRules,
+          skip_duplicates: skipDuplicates,
+          skip_balance_update: true,
+        });
+      }
+    });
+    return result;
   }
 
   // Lunch Money counts a positive amount as money going out. Banks send money out of an
